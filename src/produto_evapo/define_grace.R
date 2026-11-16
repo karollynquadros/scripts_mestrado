@@ -15,7 +15,6 @@ library(whitebox)
 library(lubridate)
 library(dplyr)
 library(zoo)
-#source("funcoes_balanco.R")
 
 
 #%% --------------------- Importar arquivos espaciais
@@ -30,7 +29,8 @@ sf_grid_coords <- st_as_sf(df_grid_coords, coords = c("lon", "lat"), crs = 4326)
 ##args <- list("Piquiri", "estacao_64890000_conv_flu")
 ##args <- list("Tibagi", "estacao_64506000_conv_flu")
 ##args <- list("Medio_Iguacu", "estacao_65883051_conv_flu") 
-args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
+##args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
+args <-list("Iguacu","estacao_25345435_tele_flu" )
 cod_bacia<-args[[1]]
 
 #%%  Ajeitando df_plu

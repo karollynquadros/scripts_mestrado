@@ -21,13 +21,12 @@ source("funcoes_balanco.R")
 
 # %% # definindo a bacia
 
-#args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
 #args <- list("Ivai", "estacao_64693000_conv_flu")
 #args <- list("Piquiri", "estacao_64890000_conv_flu")
 #args <- list("Tibagi", "estacao_64506000_conv_flu")
-#args <- list("Medio_Iguacu", "estacao_65883051_conv_flu") 
-args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
-cod_bacia<-args[[1]]
+#args <- list("Iguacu", "estacao_25345435_tele_flu") 
+
+cod_bacia <- args[[1]]
 
 
 diretorio_bacia <- file.path("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo",cod_bacia,"df_data")
@@ -36,7 +35,7 @@ lapply(arquivos_bin, load, envir = .GlobalEnv)
 pasta_saida <- file.path(paste0("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/", cod_bacia))
 
 
-#%% ################################## definir grace diario
+#%%  ################################## definir grace diario
 
 df_grace_diario <- df_grace_bacia %>%
   # 1. Converter para Date para garantir operações de data e fuso horário corretas
@@ -69,7 +68,7 @@ df_grace_diario <- df_grace_bacia %>%
   unnest(cols = c(dias)) %>%
   rename(Data = dias)
 
-#%% ################################## df_balanco_diario
+#%%   ################################## df_balanco_diario
 
 # 1. Unir os três data frames pelas datas em comum
 df_balanco_diario <- df_flu_bacia %>%
@@ -86,7 +85,7 @@ g_diario <- gerar_grafico_balanco(
   dados = df_balanco_diario,col_data= "Data", escala = "diario",
   pasta_saida  = pasta_saida,nome_arquivo = "balanco_hidrico_diario.png")
 
-#%% ################################## PRODUTO MENSAL (df_balanco_mensal)
+#%%  ################################## PRODUTO MENSAL (df_balanco_mensal)
 
 df_balanco_mensal <- df_balanco_diario %>%
 #mutate(Data_Mes = Data)
@@ -110,19 +109,9 @@ g_mensal <- gerar_grafico_balanco(
   escala = "mensal", pasta_saida = pasta_saida, nome_arquivo = "balanco_mensal_sem_correcao.png"
 )
 
-#%% ################################## PRODUTO MENSAL Correção dos negativos
-df_balanco_mensal <- df_balanco_mensal %>%
-  mutate(
-    # Soma total dos valores negativos (em valor absoluto)
-    total_deficit = sum(abs(evapo[evapo < 0]), na.rm = TRUE),
-    # Quantidade de meses não-negativos
-    n_positivos = sum(evapo >= 0, na.rm = TRUE),
-    # Desconto a ser aplicado em cada mês positivo
-    desconto = total_deficit / n_positivos,
-    # Se for negativo vira 0; se for positivo recebe o desconto
-    evapo = if_else(evapo < 0, 0, evapo - desconto)
-  ) %>%
-  select(-total_deficit, -n_positivos, -desconto)
+#%%  ################################## PRODUTO MENSAL Correção dos negativos
+
+df_balanco_mensal <- corrigir_evapo_negativa(df_balanco_mensal, col_evapo = "evapo")
 
 g_mensal_corrigido <- gerar_grafico_balanco(
   dados = df_balanco_mensal, col_data = "Data_Mes", col_ds = "grace",
@@ -142,7 +131,7 @@ g_clima <- gerar_boxplot_climatologia(
 )
 
 
-#%% ################################## PRODUTO ANUAL --- #df_balanco_anual
+#%%  ################################## PRODUTO ANUAL --- #df_balanco_anual
 
 df_balanco_anual <- df_balanco_diario %>%
   # 1. Filtra dias válidos (onde exult não é NA)
@@ -172,7 +161,7 @@ g_anual <- gerar_grafico_balanco(
   dados = df_balanco_anual, col_data = "Data_Ano", col_ds = "grace",
   escala = "anual", pasta_saida = pasta_saida, nome_arquivo = "balanco_anual.png"
 )
-#%% ################################# PRODUTO Media intervalo grace #grace_interv
+#%%  ################################# PRODUTO Media intervalo grace #grace_interv
 
   # 1. Calcula a variação REAL (grace_dif) e a quantidade de meses no intervalo original
   df_grace_interv <- df_grace_bacia %>%
@@ -212,18 +201,9 @@ g_anual <- gerar_grafico_balanco(
     select(t1, t2, dias, grace_dif, plu_sum, flu_sum, evapo_sum)
   
   
-df_grace_interv <- df_grace_interv  %>%
-    mutate(
-      # Soma total dos valores negativos (em valor absoluto)
-      total_deficit = sum(abs(evapo_sum[evapo_sum < 0]), na.rm = TRUE),
-      # Quantidade de meses não-negativos
-      n_positivos = sum(evapo_sum >= 0, na.rm = TRUE),
-      # Desconto a ser aplicado em cada mês positivo
-      desconto = total_deficit / n_positivos,
-      # Se for negativo vira 0; se for positivo recebe o desconto
-      evapo_sum = if_else(evapo_sum < 0, 0, evapo_sum - desconto)
-    ) %>%
-    select(-total_deficit, -n_positivos, -desconto)
+
+# 2. Para os intervalos do GRACE (coluna "evapo_sum")
+df_grace_interv <- corrigir_evapo_negativa(df_grace_interv, col_evapo = "evapo_sum")
 
 # AJEITAR DATAS 
   data_min <- min(df_grace_interv$t1[!is.na(df_grace_interv$evapo_sum)])
@@ -248,7 +228,7 @@ grafico_interv <- gerar_grafico_balanco(
 )
 
 
-#%% ################################## Ajeitando pra salvar
+#%%  ################################## Ajeitando pra salvar
 dir_dados <- file.path(pasta_saida, "df_produtos")
 if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 

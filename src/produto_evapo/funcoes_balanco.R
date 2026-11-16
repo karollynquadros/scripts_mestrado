@@ -23,7 +23,7 @@ library(patchwork)
 # ==============================================================================
 # 1. PROCESSAMENTO DA BASE HIDROLÓGICA REGIONAL (EXECUTA 1 VEZ POR MDE)
 # ==============================================================================
-preparar_base_hidro <- function(r_mde, dir_base = "whitebox_base", threshold = 5000) {
+preparar_base_hidro <- function(r_mde, dir_base, threshold = 5000, shp_rios_ref = NULL) {
   if (!dir.exists(dir_base)) dir.create(dir_base, recursive = TRUE)
   
   f_streams <- file.path(dir_base, "streams.tif")
@@ -34,13 +34,26 @@ preparar_base_hidro <- function(r_mde, dir_base = "whitebox_base", threshold = 5
     return(invisible(dir_base))
   }
   
+  dem_entrada <- r_mde
+  
+  # Stream Burning opcional (só executa se shp_rios_ref for informado e existir)
+  if (!is.null(shp_rios_ref) && file.exists(shp_rios_ref)) {
+    message("[Base] Aplicando Stream Burning com: ", shp_rios_ref)
+    dem_entrada <- file.path(dir_base, "dem_burned.tif")
+    wbt_fill_burn(
+      dem     = r_mde,
+      streams = shp_rios_ref,
+      output  = dem_entrada
+    )
+  }
+  
   message("[Base] Gerando hidrografia e acumulacao D8...")
   
   # Depressões
   wbt_breach_depressions_least_cost(
-    dem    = r_mde, 
+    dem    = dem_entrada, 
     output = file.path(dir_base, "output_breached.tif"), 
-    dist   = 5, 
+    dist   = 15, 
     fill   = TRUE
   )
   wbt_fill_depressions_wang_and_liu(
@@ -54,8 +67,9 @@ preparar_base_hidro <- function(r_mde, dir_base = "whitebox_base", threshold = 5
     output = f_pointer
   )
   wbt_d8_flow_accumulation(
-    input = file.path(dir_base, "filled_output.tif"),
-    output = file.path(dir_base, "flow_acumulation_output.tif"))
+    input  = file.path(dir_base, "filled_output.tif"),
+    output = file.path(dir_base, "flow_acumulation_output.tif")
+  )
   
   # Drenagem
   wbt_extract_streams(
@@ -80,10 +94,12 @@ preparar_base_hidro <- function(r_mde, dir_base = "whitebox_base", threshold = 5
   return(invisible(dir_base))
 }
 
+
 # ==============================================================================
 # 2. DELIMITAÇÃO E CÁLCULO DE ÁREA (INDIVIDUAL)
 # ==============================================================================
-processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whitebox_base", snap_dist = 20) {
+processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whitebox_base", 
+                                    snap_dist = 20, cod_bacia = "", bacia_ref = NULL) {
   dir_estacao <- file.path(dir_base, paste0("estacao_", cod_estacao))
   if (!dir.exists(dir_estacao)) dir.create(dir_estacao, recursive = TRUE)
   
@@ -96,6 +112,28 @@ processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whiteb
     stop(paste("Estação", cod_estacao, "não encontrada no conjunto de pontos!"))
   }
   
+  # Seleção da rede de drenagem (Padrão vs. Corrigida para Iguaçu)
+  f_streams_padrao <- file.path(dir_base, "streams.tif")
+  f_hidro_iguacu   <- file.path(dir_base, "hidrografia_bacia_iguacu.shp")
+  f_streams_iguacu <- file.path(dir_base, "streams_iguacu.tif")
+  
+
+  if (cod_bacia == "Iguacu" && file.exists(f_hidro_iguacu)) {
+    if (!file.exists(f_streams_iguacu)) {
+      message("[Hidrologia] Rasterizando hidrografia_bacia_iguacu.shp para snap...")
+      wbt_rasterize_streams(
+        streams = f_hidro_iguacu,
+        base    = f_streams_padrao,
+        output  = f_streams_iguacu,
+        nodata  = 0
+      )
+    }
+    f_streams_uso <- f_streams_iguacu
+  } else {
+    f_streams_uso <- f_streams_padrao
+  }
+  
+  # Delimitação
   if (!file.exists(f_bacia_shp)) {
     message("[Delimitação] Processando estação: ", cod_estacao)
     
@@ -104,7 +142,7 @@ processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whiteb
     
     wbt_jenson_snap_pour_points(
       pour_pts  = ponto_shp,
-      streams   = file.path(dir_base, "streams.tif"),
+      streams   = f_streams_uso,
       output    = f_exut_shp,
       snap_dist = snap_dist
     )
@@ -119,6 +157,33 @@ processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whiteb
       input  = f_bacia_tif, 
       output = f_bacia_shp
     )
+    
+    # Correção pontual APENAS para cabeceira isolada do Iguaçu (se bacia_ref for passada)
+if (cod_bacia == "Iguacu" && !is.null(bacia_ref)) {
+      bacia_wbt <- st_read(f_bacia_shp, quiet = TRUE) %>% 
+        st_set_crs(st_crs(est_sf)) %>% 
+        st_make_valid()
+      
+      bacia_ofc <- st_transform(bacia_ref, st_crs(est_sf)) %>% st_make_valid()
+      
+      # Restringe a recuperação APENAS à região da cabeceira sul (longitude > -50.2)
+      # Isso impede qualquer interferência perto da exutória (-53.9)
+      bb_ofc <- st_bbox(bacia_ofc)
+      caixa_cabeceira_sul <- st_as_sfc(st_bbox(c(
+        xmin = -50.2,
+        ymin = as.numeric(bb_ofc["ymin"]),
+        xmax = as.numeric(bb_ofc["xmax"]),
+        ymax = -26.3
+      ), crs = st_crs(est_sf)))
+      
+      ofc_cabeceira <- st_intersection(st_union(bacia_ofc), caixa_cabeceira_sul)
+      
+      bacia_corrigida <- st_union(st_union(bacia_wbt), ofc_cabeceira) %>% 
+        st_make_valid() %>% 
+        st_as_sf()
+      
+      st_write(bacia_corrigida, f_bacia_shp, delete_layer = TRUE, quiet = TRUE)
+    }
   }
   
   bacia_sf <- st_read(f_bacia_shp, quiet = TRUE) %>% 
@@ -128,28 +193,33 @@ processar_bacia_estacao <- function(cod_estacao, df_estacoes, dir_base = "whiteb
   area_km2 <- as.numeric(sum(st_area(bacia_sf))) / 1e6
   
   return(data.frame(
-    Codigo      = as.character(cod_estacao),
-    area_km2    = area_km2,
-    caminho_shp = f_bacia_shp,
+    Codigo           = as.character(cod_estacao),
+    area_km2         = area_km2,
+    caminho_shp      = f_bacia_shp,
     stringsAsFactors = FALSE
   ))
 }
 
+
 # ==============================================================================
 # 3. DELIMITAÇÃO EM LOTE PARA VETOR DE ESTAÇÕES
 # ==============================================================================
-obter_areas_lote <- function(codigos, df_estacoes, dir_base = "whitebox_base", snap_dist = 20) {
+obter_areas_lote <- function(codigos, df_estacoes, dir_base = "whitebox_base", 
+                             snap_dist = 20, cod_bacia = "", bacia_ref = NULL) {
   codigos <- unique(as.character(codigos))
   res <- lapply(codigos, function(cod) {
     processar_bacia_estacao(
       cod_estacao = cod,
       df_estacoes = df_estacoes,
       dir_base    = dir_base,
-      snap_dist   = snap_dist
+      snap_dist   = snap_dist,
+      cod_bacia   = cod_bacia,
+      bacia_ref   = bacia_ref
     )
   })
   do.call(rbind, res)
 }
+
 
 # ==============================================================================
 # 4. PREENCHIMENTO GENÉRICO DE FALHAS (1 ALVO + N AUXILIARES/VERTENTES)
@@ -163,18 +233,14 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
     stop("Área do alvo ", cod_alvo, " não encontrada em df_areas!")
   }
   
-  # Garante coluna 'exult' no df_alvo
   if (!"exult" %in% names(df_alvo)) {
     col_vazao <- setdiff(names(df_alvo), "Data")[1]
     df_alvo <- df_alvo %>% rename(exult = all_of(col_vazao))
   }
   
-  # Junta séries temporais
   df_completo <- inner_join(df_alvo, df_auxiliares, by = "Data")
-  
   colunas_aux <- setdiff(names(df_auxiliares), "Data")
   
-  # Normalização por vazão específica (Q / Área)
   df_norm <- df_completo
   df_norm$exult <- df_norm$exult / area_alvo
   
@@ -185,7 +251,6 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
     }
   }
   
-  # --- ETAPA 1: Regressão múltipla com crases nos nomes das colunas ---
   colunas_aux_escapadas <- paste0("`", colunas_aux, "`")
   formula_mult <- as.formula(paste("exult ~", paste(colunas_aux_escapadas, collapse = " + ")))
   mod_mult     <- lm(formula_mult, data = df_norm, na.action = na.exclude)
@@ -193,7 +258,6 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
   
   df_norm$exult_reg <- if_else(is.na(df_norm$exult), pred_mult, df_norm$exult)
   
-  # --- ETAPA 2: Fallback univariado caso ainda restem NAs ---
   if (any(is.na(df_norm$exult_reg))) {
     correlacoes <- sapply(colunas_aux, function(col) {
       cor(df_norm$exult, df_norm[[col]], use = "complete.obs")
@@ -209,7 +273,6 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
     }
   }
   
-  # --- ETAPA 3: Interpolação temporal linear para falhas curtas pontuais ---
   df_norm$exult_comp <- df_norm$exult_reg
   if (any(is.na(df_norm$exult_comp))) {
     df_norm$exult_comp <- zoo::na.approx(df_norm$exult_comp, na.rm = FALSE)
@@ -217,7 +280,6 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
     df_norm$exult_comp <- zoo::na.locf(df_norm$exult_comp, fromLast = TRUE, na.rm = FALSE)
   }
   
-  # Retorna as vazões em m³/s
   return(data.frame(
     Data       = df_completo$Data,
     original   = df_completo$exult,
@@ -226,219 +288,81 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
   ))
 }
 
-# %% 5. PLOTS FLU --- apagar
-gerar_produtos_hidro_e_plots_old <- function(nome_bacia,
-                                        estacao_exutoria,
-                                        todas_estacoes,
-                                        dados_finais,
-                                        df_areas,
-                                        df_codigos_flu_estacao,
-                                        pontos_na_bacia,
-                                        bacia_limite,
-                                        dir_wbt,
-                                        pasta_saida,
-                                        bacias_shape = NULL,
-                                        ufs_shape = NULL) {
+
+# ==============================================================================
+# 5. EXECUÇÃO DO PIPELINE DA BACIA
+# ==============================================================================
+{
+  dir_wbt <- file.path(pasta_saida, "whitebox_output")
+  if (!dir.exists(dir_wbt)) dir.create(dir_wbt, recursive = TRUE)
   
-  if (!dir.exists(pasta_saida)) dir.create(pasta_saida, recursive = TRUE)
-  
-  # --- 1. CARREGAR CAMADAS DO WHITEBOX ---
-  f_filled <- file.path(dir_wbt, "filled_output.tif")
-  f_recorte <- file.path(dir_wbt, "dem_recorte.tif")
-  dem_base <- if (file.exists(f_filled)) rast(f_filled) else rast(f_recorte)
-  
-  f_hidro <- file.path(dir_wbt, "hidrografia_bacia.shp")
-  rivers_sf <- if (file.exists(f_hidro)) st_read(f_hidro, quiet = TRUE) else NULL
-  
-  lista_bacias <- lapply(todas_estacoes, function(cod) {
-    f_shp <- file.path(dir_wbt, paste0("estacao_", cod), "delimitada.shp")
-    if (file.exists(f_shp)) {
-      shp <- st_read(f_shp, quiet = TRUE) %>% st_make_valid()
-      shp$Codigo <- cod
-      return(shp[, c("Codigo", "geometry")])
-    }
-    return(NULL)
-  })
-  bacias_todas_sf <- do.call(rbind, lista_bacias[!sapply(lista_bacias, is.null)])
-  
-  bacia_principal_sf <- bacias_todas_sf %>% filter(Codigo == estacao_exutoria)
-  f_exut_shp <- file.path(dir_wbt, paste0("estacao_", estacao_exutoria), "ponto_no_rio.shp")
-  exut_sf <- if (file.exists(f_exut_shp)) st_read(f_exut_shp, quiet = TRUE) else NULL
-  
-  area_exut_km2 <- df_areas$area_km2[df_areas$Codigo == estacao_exutoria]
-  area_exut_m2  <- area_exut_km2 * 1e6
-  
-  
-  # --- 2. PLOT 1: DISPONIBILIDADE TEMPORAL DAS ESTAÇÕES ---
-  message("[Plots] Gerando mapa de disponibilidade...")
-  cex_min <- 0.6
-  cex_max <- 3.0
-  n_dias_scaled <- scales::rescale(pontos_na_bacia$n_dias, to = c(cex_min, cex_max))
-  
-  ponto_destaque <- df_codigos_flu_estacao %>% filter(Codigo == estacao_exutoria)
-  coords_destaque <- st_coordinates(ponto_destaque)
-  
-  bb <- st_bbox(bacia_limite)
-  xlim_exp <- c(bb["xmin"] - 0.1, bb["xmax"] + 0.1)
-  ylim_exp <- c(bb["ymin"] - 0.1, bb["ymax"] + 0.1)
-  
-  f_mapa_disp <- file.path(pasta_saida, paste0(estacao_exutoria, "_mapa_flu_disponibilidade.png"))
-  png(f_mapa_disp, width = 2200, height = 1900, res = 300)
-  
-  par(fig = c(0, 1, 0, 1), mar = c(4, 4, 4, 8))
-  
-  plot(
-    dem_base,
-    xlim = xlim_exp, ylim = ylim_exp,
-    col = terrain.colors(25),
-    main = paste0("Disponibilidade Fluviométrica - ", nome_bacia),
-    legend.args = list(text = "Elevação (m)", side = 4, line = 3.5, cex = 0.8),
-    legend.width = 0.5
-  )
-  
-  if (!is.null(bacias_shape)) plot(st_geometry(bacias_shape), add = TRUE, col = NA, border = "gray40", lwd = 1)
-  if (!is.null(ufs_shape))    plot(st_geometry(ufs_shape), add = TRUE, col = NA, border = "black", lwd = 1.2)
-  
-  plot(
-    st_geometry(pontos_na_bacia),
-    add = TRUE,
-    pch = 21,
-    bg = adjustcolor("#1f78b4", 0.6),
-    col = "white",
-    lwd = 0.6,
-    cex = n_dias_scaled
-  )
-  
-  plot(
-    st_geometry(ponto_destaque),
-    add = TRUE,
-    pch = 21,
-    bg = "red",
-    col = "yellow",
-    lwd = 1.5,
-    cex = 1.8
-  )
-  
-  text(
-    x = coords_destaque[1],
-    y = coords_destaque[2],
-    labels = paste0(ponto_destaque$Nome, " (", ponto_destaque$Codigo, ")"),
-    pos = 4,
-    cex = 0.75,
-    font = 2
-  )
-  
-  val_leg <- c(min(pontos_na_bacia$n_dias, na.rm = TRUE),
-               round(mean(pontos_na_bacia$n_dias, na.rm = TRUE)),
-               max(pontos_na_bacia$n_dias, na.rm = TRUE))
-  tam_leg <- scales::rescale(val_leg, to = c(cex_min, cex_max))
-  
-  legend(
-    "bottomleft",
-    legend = paste(val_leg, "dias"),
-    pt.cex = tam_leg,
-    pch = 21,
-    pt.bg = adjustcolor("#1f78b4", 0.6),
-    col = "white",
-    title = "Disponibilidade",
-    bty = "n",
-    cex = 0.7
-  )
-  
-  # Mini mapa contextual
-  if (!is.null(ufs_shape)) {
-    par(fig = c(0.05, 0.28, 0.10, 0.35), mar = c(0, 0, 0, 0), new = TRUE)
-    PR <- ufs_shape %>% filter(SIGLA_UF == "PR")
-    plot(st_geometry(PR), col = "grey90", border = "black", lwd = 0.8)
-    plot(st_geometry(bacia_limite), col = adjustcolor("blue", 0.4), border = "blue", lwd = 1.2, add = TRUE)
-  }
-  
-  dev.off()
-  
-  
-  # --- 3. PLOT 2: BACIAS DELIMITADAS ---
-  message("[Plots] Gerando mapa das bacias delimitadas...")
-  f_mapa_delimitada <- file.path(pasta_saida, paste0(estacao_exutoria, "_delimitada.png"))
-  png(f_mapa_delimitada, width = 2000, height = 1800, res = 300)
-  
-  plot(dem_base, col = gray.colors(25, start = 0.85, end = 0.3), legend = FALSE, 
-       main = paste0("Bacias Delimitadas - ", nome_bacia))
-  
-  if (!is.null(bacias_todas_sf)) {
-    plot(st_geometry(bacias_todas_sf), border = "orange", lwd = 1.2, col = adjustcolor("orange", 0.15), add = TRUE)
-  }
-  if (nrow(bacia_principal_sf) > 0) {
-    plot(st_geometry(bacia_principal_sf), border = "darkgreen", lwd = 2.2, col = NA, add = TRUE)
-  }
-  if (!is.null(rivers_sf)) {
-    plot(st_geometry(rivers_sf), col = "steelblue", lwd = 0.8, add = TRUE)
-  }
-  if (!is.null(exut_sf)) {
-    plot(st_geometry(exut_sf), col = "red", pch = 19, cex = 1.6, add = TRUE)
-  }
-  
-  legend("topleft", 
-         legend = c("Bacia Principal", "Sub-bacias / Afluentes", "Exutório"),
-         col = c("darkgreen", "orange", "red"),
-         lwd = c(2.2, 1.2, NA),
-         pch = c(NA, NA, 19),
-         bg = "white", cex = 0.75, bty = "o")
-  
-  dev.off()
-  
-  
-  # --- 4. CONVERSÃO PARA mm/dia E GRÁFICO DA SÉRIE TEMPORAL ---
-  message("[Plots] Gerando gráfico e tabela da vazão em mm/dia...")
-  fator_mm_dia <- (86400 / area_exut_m2) * 1000
-  
-  dados_convertidos <- dados_finais %>%
-    mutate(
-      original_mm   = original * fator_mm_dia,
-      preenchido_mm = preenchido * fator_mm_dia,
-      completo_mm   = completo * fator_mm_dia
-    )
-  
-  grafico_flu <- ggplot(dados_convertidos, aes(x = Data)) +
-    geom_line(aes(y = completo_mm, color = "Preenchido / Interpolado"), linewidth = 0.6) +
-    geom_line(aes(y = original_mm, color = "Observado"), linewidth = 0.7) +
-    scale_color_manual(
-      name = "Série Fluviométrica",
-      values = c("Observado" = "#1e824c", "Preenchido / Interpolado" = "#e67e22")
-    ) +
-    labs(
-      title = paste0("Série de Vazão Específica - ", nome_bacia, " (Estação ", estacao_exutoria, ")"),
-      subtitle = paste0("Área de Drenagem: ", round(area_exut_km2, 2), " km²"),
-      x = "Ano",
-      y = "Escoamento (mm/dia)"
-    ) +
-    scale_x_date(date_labels = "%Y", date_breaks = "2 years") +
-    theme_minimal(base_size = 12) +
-    theme(
-      legend.position = "top",
-      panel.grid.minor = element_blank(),
-      plot.title = element_text(face = "bold", size = 14)
-    )
-  
-  ggsave(
-    filename = file.path(pasta_saida, paste0(estacao_exutoria, "_historico_flu.png")),
-    plot = grafico_flu,
-    width = 14,
-    height = 5,
-    dpi = 300,
-    bg = "white"
-  )
-  
-  write.csv(
-    dados_convertidos, 
-    file = file.path(pasta_saida, paste0(estacao_exutoria, "_serie_flu_preenchida.csv")), 
-    row.names = FALSE
-  )
-  
-  message("[Produtos] Concluído com sucesso na pasta: ", pasta_saida)
-  
-  return(invisible(dados_convertidos))
+  f_dem_recorte <- file.path(dir_wbt, "dem_recorte.tif")
+  writeRaster(r_recorte, f_dem_recorte, overwrite = TRUE)
 }
 
+# Detecta se é Iguaçu (ajuste 'nome_bacia' caso sua variável tenha outro nome)
+bacia_atual <- if (exists("nome_bacia")) nome_bacia else ""
+f_hidro_ref <- file.path(dir_wbt, "hidrografia_bacia_iguacu.shp")
+
+# 3. Base hidrológica regional dentro da pasta da bacia
+preparar_base_hidro(
+  r_mde        = f_dem_recorte, 
+  dir_base     = dir_wbt, 
+  threshold    = 5000,
+  shp_rios_ref = if (bacia_atual == "Iguacu" && file.exists(f_hidro_ref)) f_hidro_ref else NULL
+)
+
+# 4. Definição das estações de interesse
+todas_estacoes <- c(estacao_exutoria, estacoes_vertente)
+
+# 5. Delimitação e cálculo de área no mesmo diretório
+df_areas <- obter_areas_lote(
+  codigos     = todas_estacoes,
+  df_estacoes = df_codigos_flu_estacao, 
+  dir_base    = dir_wbt,
+  cod_bacia   = bacia_atual,
+  bacia_ref   = if (bacia_atual == "Iguacu" && exists("bacia")) bacia else NULL
+)
+
+if (necessario_consistir) {
+  message("[Consistência] Executando preenchimento de falhas por regressão...")
+  dados_finais <- preencher_falhas_regressao_generica(
+    df_alvo       = serie_alvo,
+    df_auxiliares = series_aux,
+    df_areas      = df_areas,
+    cod_alvo      = estacao_exutoria
+  )
+} else {
+  message("[Consistência] Bacia sem necessidade de consistência. Mantendo série original.")
+  
+  col_val <- setdiff(names(serie_alvo), "Data")[1]
+  val_original <- serie_alvo[[col_val]]
+  
+  dados_finais <- data.frame(
+    Data       = serie_alvo$Data,
+    original   = val_original,
+    preenchido = val_original,
+    completo   = val_original
+  )
+}
+
+area_exut_km2 <- df_areas$area_km2[df_areas$Codigo == as.character(estacao_exutoria)]
+if (length(area_exut_km2) == 0 || is.na(area_exut_km2)) {
+  stop("Área da exutória ", estacao_exutoria, " não encontrada em df_areas!")
+}
+
+area_exut_m2 <- area_exut_km2 * 1e6
+fator_mm_dia <- (86400 / area_exut_m2) * 1000
+
+dados_finais <- dados_finais %>%
+  mutate(
+    original_mm   = original * fator_mm_dia,
+    preenchido_mm = preenchido * fator_mm_dia,
+    completo_mm   = completo * fator_mm_dia
+  )
+
+df_flu_bacia <- dados_finais %>%
+  select(Data, exult = completo_mm)
 
 
 # %% 6. gerar_produtos_hidro_e_plots
@@ -690,6 +614,35 @@ gerar_produtos_hidro_e_plots <- function(nome_bacia,
   message("[Produtos] Concluído com sucesso na pasta: ", pasta_saida)
   
   return(invisible(dados_convertidos))
+}
+
+#%% 
+corrigir_evapo_negativa <- function(df, col_evapo = "evapo") {
+  df %>%
+    mutate(
+      "{col_evapo}" := {
+        vetor_evapo <- .data[[col_evapo]]
+        idx_validos <- which(!is.na(vetor_evapo))
+        vals <- vetor_evapo[idx_validos]
+        
+        while (any(vals < 0)) {
+          total_negativo <- sum(abs(vals[vals < 0]))
+          n_positivos    <- sum(vals > 0)
+          
+          if (n_positivos == 0) {
+            vals[vals < 0] <- 0
+            break
+          }
+          
+          razao_desconto <- total_negativo / n_positivos
+          vals[vals < 0] <- 0
+          vals[vals > 0] <- vals[vals > 0] - razao_desconto
+        }
+        
+        vetor_evapo[idx_validos] <- vals
+        vetor_evapo
+      }
+    )
 }
 
 #%% gerar_grafico_balanco_final

@@ -1,67 +1,48 @@
 
-
-
+UF = st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/BR_UF_2022/BR_UF_2022.shp")
+bacias<- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/bacias_parana/bacias_agregadas/bacias_agregadas.shp")
 library(sf)
 library(dplyr)
 library(ggplot2)
 library(ggspatial)
 library(purrr)
-bacias <- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/bacias_parana/bacias_agregadas")
-UF     <- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/BR_UF_2022/BR_UF_2022.shp")
+library(sf)
+library(dplyr)
+library(ggplot2)
+library(ggspatial)
+library(purrr)
 
 # ==============================================================================
-# 1. Configuração e Lista das 6 Bacias
+# 1. Definição e Carregamento dos Dados das 4 Bacias
 # ==============================================================================
 bacias_info <- list(
-  list(cod = "Alto_Iguacu",   est = "estacao_26025035_tele_flu", nome_exibicao = "Alto Iguaçu"),
-  list(cod = "Ivai",          est = "estacao_64693000_conv_flu", nome_exibicao = "Ivaí"),
-  list(cod = "Piquiri",       est = "estacao_64830000_conv_flu", nome_exibicao = "Piquiri"),
-  list(cod = "Tibagi",        est = "estacao_64506000_conv_flu", nome_exibicao = "Tibagi"),
-  list(cod = "Medio_Iguacu",  est = "estacao_65883051_conv_flu", nome_exibicao = "Médio Iguaçu"),
-  list(cod = "Baixo_Iguacu",  est = "estacao_25345435_tele_flu", nome_exibicao = "Baixo Iguaçu")
+  list(cod = "Iguacu",  est = "estacao_25345435_tele_flu", nome_exibicao = "Iguaçu"),
+  list(cod = "Ivai",    est = "estacao_64693000_conv_flu", nome_exibicao = "Ivaí"),
+  list(cod = "Piquiri", est = "estacao_64830000_conv_flu", nome_exibicao = "Piquiri"),
+  list(cod = "Tibagi",  est = "estacao_64506000_conv_flu", nome_exibicao = "Tibagi")
 )
 
 caminho_base <- "/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/"
 
-# ==============================================================================
-# 2. Carregar Polígonos e Dados Fluviométricos de Cada Bacia
-# ==============================================================================
 dados_bacias <- lapply(bacias_info, function(b) {
-  
-  # Caminhos específicos da bacia
   path_shp <- file.path(caminho_base, b$cod, "whitebox_output", b$est, "delimitada.shp")
   path_bin <- file.path(caminho_base, b$cod, "df_data", "df_flu_bacia.bin")
   
-  # Validação do shapefile
-  if (!file.exists(path_shp)) {
-    warning(paste("Shapefile ausente para:", b$cod, "em:", path_shp))
+  if (!all(file.exists(path_shp, path_bin))) {
+    warning("Arquivos ausentes para: ", b$cod)
     return(NULL)
   }
   
-  # Validação do arquivo binário
-  if (!file.exists(path_bin)) {
-    warning(paste("Arquivo .bin ausente para:", b$cod, "em:", path_bin))
-    return(NULL)
-  }
-  
-  # Leitura e reparo do shapefile
-  shp <- st_read(path_shp, quiet = TRUE) %>% 
-    st_make_valid() %>% 
-    st_transform(st_crs(UF))
-  
+  # Geometria sempre em WGS84 (graus) para alinhar com as caixas dos gráficos
+  shp  <- st_read(path_shp, quiet = TRUE) %>% st_make_valid() %>% st_transform(4326)
   cent <- st_centroid(st_union(shp)) %>% st_coordinates()
   
-  # Leitura isolada do .bin
-  env_temp <- new.env()
-  load(path_bin, envir = env_temp)
+  # Carrega o .bin e identifica o objeto fluviométrico
+  load(path_bin)
+  df_flu <- if (exists("df_flu_bacia")) df_flu_bacia else if (exists("df_bacia_flu")) df_bacia_flu else NULL
   
-  # Identifica se o objeto salvo foi nomeado como 'df_flu_bacia' ou 'df_bacia_flu'
-  if (exists("df_flu_bacia", envir = env_temp)) {
-    df_flu <- env_temp$df_flu_bacia
-  } else if (exists("df_bacia_flu", envir = env_temp)) {
-    df_flu <- env_temp$df_bacia_flu
-  } else {
-    warning(paste("Nenhum dataframe fluviométrico reconhecido dentro do .bin de:", b$cod))
+  if (is.null(df_flu)) {
+    warning("Dataframe fluviométrico não reconhecido em: ", path_bin)
     return(NULL)
   }
   
@@ -73,105 +54,86 @@ dados_bacias <- lapply(bacias_info, function(b) {
     cy     = cent[1, "Y"],
     df_flu = df_flu
   )
-})
-
-# Remove eventuais bacias cujo shapefile não foi encontrado
-dados_bacias <- purrr::compact(dados_bacias)
-
-# Verificação se o objeto foi criado corretamente:
-length(dados_bacias)
+}) %>% compact()
 
 # ==============================================================================
-# 3. Preparação Espacial da Base do Paraná e Moldura (+2 graus)
+# 2. Preparação Espacial e Moldura Simétrica (2 Esq / 2 Dir)
 # ==============================================================================
-library(sf)
-library(dplyr)
-library(ggplot2)
-library(ggspatial)
-library(purrr)
-
-# ==============================================================================
-# 1. Preparação Espacial e Moldura Expandida
-# ==============================================================================
-uf_pr       <- UF %>% filter(SIGLA_UF == "PR")
-bacias_proj <- st_transform(bacias, st_crs(uf_pr))
+uf_pr       <- UF %>% filter(SIGLA_UF == "PR") %>% st_transform(4326)
+bacias_proj <- st_transform(bacias, 4326)
 
 bbox_pr <- st_bbox(uf_pr)
 
-# Margem horizontal um pouco maior (+2.8 graus) para acomodar os plots alongados
-x_min_plot <- bbox_pr["xmin"] - 2.8
-x_max_plot <- bbox_pr["xmax"] + 2.8
-y_min_plot <- bbox_pr["ymin"] - 2.0
-y_max_plot <- bbox_pr["ymax"] + 2.0
+x_min_plot <- as.numeric(bbox_pr["xmin"]) - 3.3
+x_max_plot <- as.numeric(bbox_pr["xmax"]) + 3.3
+y_min_plot <- as.numeric(bbox_pr["ymin"]) - 1.1
+y_max_plot <- as.numeric(bbox_pr["ymax"]) + 0.9
 
-# ==============================================================================
-# 2. Dimensões dos Insets (Alongados na Horizontal)
-# ==============================================================================
-largura_box <- 3.4  # Bem mais largo para esticar a série no tempo
-altura_box  <- 1.15 # Altura controlada para aspecto retangular
+largura_box <- 3.5
+altura_box  <- 1.25
 
-# Distribuição estratégica nas bordas livres
 caixas_pos <- list(
-  "Ivai"         = list(xmin = x_min_plot + 0.15, xmax = x_min_plot + 0.15 + largura_box, ymin = -23.3, ymax = -23.3 + altura_box, curv = -0.2),
-  "Piquiri"      = list(xmin = x_min_plot + 0.15, xmax = x_min_plot + 0.15 + largura_box, ymin = -25.1, ymax = -25.1 + altura_box, curv = -0.15),
-  "Baixo_Iguacu" = list(xmin = x_min_plot + 0.3,  xmax = x_min_plot + 0.3 + largura_box,  ymin = y_min_plot + 0.2, ymax = y_min_plot + 0.2 + altura_box, curv = 0.2),
-  "Medio_Iguacu" = list(xmin = -52.6,             xmax = -52.6 + largura_box,             ymin = y_min_plot + 0.2, ymax = y_min_plot + 0.2 + altura_box, curv = 0.1),
-  "Alto_Iguacu"  = list(xmin = x_max_plot - 0.15 - largura_box, xmax = x_max_plot - 0.15, ymin = -26.0, ymax = -26.0 + altura_box, curv = 0.2),
-  "Tibagi"       = list(xmin = x_max_plot - 0.15 - largura_box, xmax = x_max_plot - 0.15, ymin = -23.3, ymax = -23.3 + altura_box, curv = -0.2)
+  # Lado Esquerdo
+  "Ivai"    = list(xmin = x_min_plot + 0.25, xmax = x_min_plot + 0.25 + largura_box, ymin = -23.6, ymax = -23.6 + altura_box, curv = -0.18),
+  "Piquiri" = list(xmin = x_min_plot + 0.25, xmax = x_min_plot + 0.25 + largura_box, ymin = -25.6, ymax = -25.6 + altura_box, curv = -0.12),
+  # Lado Direito
+  "Tibagi"  = list(xmin = x_max_plot - 0.25 - largura_box, xmax = x_max_plot - 0.25, ymin = -23.6, ymax = -23.6 + altura_box, curv = 0.18),
+  "Iguacu"  = list(xmin = x_max_plot - 0.25 - largura_box, xmax = x_max_plot - 0.25, ymin = -26.8, ymax = -26.8 + altura_box, curv = 0.15)
 )
 
 # ==============================================================================
-# 3. Função do Subgráfico com Y fixo [0, 50] e layout horizontal
+# 3. Função dos Subgráficos (com padronização automática de colunas)
 # ==============================================================================
 criar_grob_serie <- function(df, nome_bacia) {
+  col_data <- names(df)[tolower(names(df)) %in% c("data", "date", "dt")][1]
+  names(df)[names(df) == col_data] <- "Data"
+  df$Data <- as.Date(df$Data)
+  
+  if (!"exult" %in% names(df)) {
+    col_val <- names(df)[sapply(df, is.numeric)][1]
+    names(df)[names(df) == col_val] <- "exult"
+  }
+
   p <- ggplot(df, aes(x = Data, y = exult)) +
     geom_line(color = "#084081", linewidth = 0.28, alpha = 0.9) +
-    # Eixo X com quebras anuais espaçadas
     scale_x_date(date_breaks = "4 years", date_labels = "%Y") +
-    # Eixo Y rigorosamente fixado de 0 a 50 mm
     scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
     labs(title = nome_bacia, x = NULL, y = "mm") +
     theme_minimal(base_size = 7.5) +
     theme(
-      plot.title       = element_text(face = "bold", size = 8, color = "#084081", hjust = 0.5, margin = margin(b = 2)),
+      plot.title       = element_text(face = "bold", size = 8.5, color = "#084081", hjust = 0.5, margin = margin(b = 2)),
       axis.title.y     = element_text(size = 6.5, face = "bold", angle = 90, vjust = 0.5),
-      axis.text        = element_text(size = 6),
+      axis.text        = element_text(size = 6.5),
       axis.ticks       = element_line(linewidth = 0.2, color = "gray60"),
       panel.grid.minor = element_blank(),
       panel.grid.major = element_line(color = "gray92", linewidth = 0.2),
-      plot.background  = element_rect(fill = "white", color = "gray70", linewidth = 0.4),
-      plot.margin      = margin(2, 4, 2, 2)
+      plot.background  = element_rect(fill = "white", color = "gray65", linewidth = 0.45),
+      plot.margin      = margin(3, 5, 3, 3)
     )
   
   ggplotGrob(p)
 }
 
 # ==============================================================================
-# 4. Construção do Mapa Integrado
+# 4. Construção e Exportação do Mapa Integrado
 # ==============================================================================
 p_mapa <- ggplot() +
-  # Contorno do Paraná
-  geom_sf(data = uf_pr, fill = "#fcfcfc", color = "gray50", linewidth = 0.6) +
-  # Grade de bacias de fundo
+  #geom_sf(data = uf_pr, fill = "#fcfcfc", color = "gray50", linewidth = 0.6) +
   geom_sf(data = bacias_proj, fill = "gray96", color = "gray85", linewidth = 0.3, linetype = "dashed")
 
-# Adiciona os polígonos das bacias
 for (b in dados_bacias) {
   p_mapa <- p_mapa +
     geom_sf(data = b$shp, fill = "#2b83ba", color = "#084081", linewidth = 0.6, alpha = 0.65)
 }
 
-# Adiciona as séries alongadas e suas respectivas setas
 for (b in dados_bacias) {
   pos <- caixas_pos[[b$cod]]
   g_sub <- criar_grob_serie(b$df_flu, b$nome)
   
-  # Âncora no meio da caixa do inset
   x_box_mid <- (pos$xmin + pos$xmax) / 2
   y_box_mid <- (pos$ymin + pos$ymax) / 2
   
   p_mapa <- p_mapa +
-    # Seta curva
     annotate(
       "curve",
       x = b$cx, y = b$cy,
@@ -181,7 +143,6 @@ for (b in dados_bacias) {
       color = "#084081",
       linewidth = 0.6
     ) +
-    # Gráfico embutido horizontal
     annotation_custom(
       grob = g_sub,
       xmin = pos$xmin, xmax = pos$xmax,
@@ -189,24 +150,23 @@ for (b in dados_bacias) {
     )
 }
 
-# Ajuste final de enquadramento e elementos cartográficos
 p_mapa_final <- p_mapa +
   annotation_scale(
     location = "bl", 
-    width_hint = 0.16, 
+    width_hint = 0.14, 
     style = "ticks", 
-    text_cex = 0.6, 
-    line_width = 0.4,
-    pad_x = unit(0.4, "cm"),
-    pad_y = unit(0.4, "cm")
+    text_cex = 0.65, 
+    line_width = 0.4, 
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm")
   ) +
   annotation_north_arrow(
     location = "tl", 
     which_north = "true",
-    height = unit(0.6, "cm"), 
-    width = unit(0.4, "cm"),
-    pad_x = unit(0.4, "cm"),
-    pad_y = unit(0.4, "cm"),
+    height = unit(0.65, "cm"), 
+    width = unit(0.45, "cm"),
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm"),
     style = north_arrow_orienteering(fill = c("black", "black"), text_size = 0)
   ) +
   coord_sf(
@@ -222,11 +182,228 @@ p_mapa_final <- p_mapa +
 
 print(p_mapa_final)
 
-# Para salvar em proporção ideal para pôster / artigo:
-ggsave("/mnt/externo/mestrado_note/evapotranspiration_basin/results/comparacao_evapo_global/mapa_6_bacias_integradas.png", plot = p_mapa_final, width = 14, height = 9, dpi = 300)
+ggsave(
+  filename = "/mnt/externo/mestrado_note/evapotranspiration_basin/results/plots_gerais/mapa_4_bacias_flu.png",
+  plot = p_mapa_final,
+  width = 14,
+  height = 8.2,
+  dpi = 600
+)
+#%% organizar bacias delimitadas para plottemperatura e chuva 
+library(sf)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
+library(ggspatial)
+library(purrr)
+
+bacias_info <- list(
+  list(cod = "Alto_Iguacu",  est = "shape",                     nome_exibicao = "Alto Iguaçu"),
+  list(cod = "Ivai",         est = "estacao_64693000_conv_flu", nome_exibicao = "Ivaí"),
+  list(cod = "Piquiri",      est = "estacao_64830000_conv_flu", nome_exibicao = "Piquiri"),
+  list(cod = "Tibagi",       est = "estacao_64506000_conv_flu", nome_exibicao = "Tibagi"),
+  list(cod = "Medio_Iguacu", est = "shape",                     nome_exibicao = "Médio Iguaçu"),
+  list(cod = "Baixo_Iguacu", est = "shape",                     nome_exibicao = "Baixo Iguaçu")
+)
+
+caminho_base   <- "/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/"
+caminho_xavier <- "/mnt/externo/mestrado_note/evapotranspiration_basin/results/comparacao_evapo_global/xavier/df_data/"
+
+dados_bacias <- lapply(bacias_info, function(b) {
+  path_shp    <- file.path(caminho_base, b$cod, "whitebox_output", b$est, "delimitada.shp")
+  path_plu    <- file.path(caminho_base, b$cod, "df_data", "df_plu_bacia.bin")
+  path_xavier <- file.path(caminho_xavier, paste0("df_xavier_", b$cod, ".bin"))
+  
+  if (!all(file.exists(path_shp, path_plu, path_xavier))) {
+    warning("Arquivos ausentes para: ", b$cod)
+    return(NULL)
+  }
+  
+  shp  <- st_read(path_shp, quiet = TRUE) %>% st_make_valid() %>% st_transform(4326)
+  cent <- st_centroid(st_union(shp)) %>% st_coordinates()
+  
+  # Precipitação mensal acumulada por ano (para os boxplots)
+  load(path_plu)
+  colnames(df_plu_bacia)[tolower(colnames(df_plu_bacia)) %in% c("data", "date")] <- "Data"
+  colnames(df_plu_bacia)[tolower(colnames(df_plu_bacia)) %in% c("plu_med", "plu", "prec")] <- "plu_med"
+  
+  df_plu_mensal <- df_plu_bacia %>%
+    mutate(ano = year(Data), mes = month(Data)) %>%
+    group_by(ano, mes) %>%
+    summarise(plu_mensal = sum(plu_med, na.rm = TRUE), .groups = "drop")
+  
+  # Climatologia mensal da temperatura média (tmed)
+  load(path_xavier)
+  df_temp_clim <- df_xavier %>%
+    mutate(mes = month(Data)) %>%
+    group_by(mes) %>%
+    summarise(tmedia_clim = mean(tmed, na.rm = TRUE), .groups = "drop")
+  
+  df_clim <- left_join(df_plu_mensal, df_temp_clim, by = "mes")
+  
+  list(
+    cod     = b$cod,
+    nome    = b$nome_exibicao,
+    shp     = shp,
+    cx      = cent[1, "X"],
+    cy      = cent[1, "Y"],
+    df_clim = df_clim
+  )
+}) %>% compact()
+
+# ==============================================================================
+# 2. Moldura Espacial e Posicionamento das Caixas
+# ==============================================================================
+uf_pr       <- UF %>% filter(SIGLA_UF == "PR") %>% st_transform(4326)
+bacias_proj <- st_transform(bacias, 4326)
+bbox_pr     <- st_bbox(uf_pr)
+
+x_min_plot <- as.numeric(bbox_pr["xmin"]) - 3.2
+x_max_plot <- as.numeric(bbox_pr["xmax"]) + 3.2
+y_min_plot <- as.numeric(bbox_pr["ymin"]) - 1.9
+y_max_plot <- as.numeric(bbox_pr["ymax"]) + 0.8
+
+largura_box <- 3.35
+altura_box  <- 1.30
+
+caixas_pos <- list(
+  "Ivai"         = list(xmin = x_min_plot + 0.25, xmax = x_min_plot + 0.25 + largura_box, ymin = -23.5, ymax = -23.5 + altura_box, curv = -0.18),
+  "Piquiri"      = list(xmin = x_min_plot + 0.25, xmax = x_min_plot + 0.25 + largura_box, ymin = -25.3, ymax = -25.3 + altura_box, curv = -0.12),
+  "Baixo_Iguacu" = list(xmin = x_min_plot + 0.35, xmax = x_min_plot + 0.35 + largura_box, ymin = y_min_plot + 0.25, ymax = y_min_plot + 0.25 + altura_box, curv = 0.18),
+  "Medio_Iguacu" = list(xmin = -52.55,            xmax = -52.55 + largura_box,            ymin = y_min_plot + 0.25, ymax = y_min_plot + 0.25 + altura_box, curv = 0.08),
+  "Alto_Iguacu"  = list(xmin = x_max_plot - 0.25 - largura_box, xmax = x_max_plot - 0.25, ymin = -25.8, ymax = -25.8 + altura_box, curv = 0.16),
+  "Tibagi"       = list(xmin = x_max_plot - 0.25 - largura_box, xmax = x_max_plot - 0.25, ymin = -23.5, ymax = -23.5 + altura_box, curv = 0.18)
+)
 
 
+# 3. Função dos Subgráficos (Estilo Técnico / Editorial Limpo)
 
+fator_escala <- 500 / 35
+meses_lab    <- c("J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D")
+
+criar_grob_climograma <- function(df, nome_bacia) {
+  df <- df %>% mutate(mes_f = factor(mes, levels = 1:12))
+  df_linha <- df %>% distinct(mes_f, tmedia_clim)
+  
+  p <- ggplot(df, aes(x = mes_f)) +
+    geom_boxplot(
+      aes(y = plu_mensal),
+      fill = "#74a9cf", color = "#084081",
+      alpha = 0.65, width = 0.55,
+      linewidth = 0.3,
+      outlier.shape = 16, outlier.size = 0.6, outlier.alpha = 0.55, outlier.color = "#084081"
+    ) +
+    geom_line(
+      data = df_linha,
+      aes(x = mes_f, y = tmedia_clim * fator_escala, group = 1),
+      color = "#99000d", linewidth = 0.6
+    ) +
+    geom_point(
+      data = df_linha,
+      aes(x = mes_f, y = tmedia_clim * fator_escala),
+      color = "#99000d", size = 0.8
+    ) +
+    scale_x_discrete(labels = meses_lab) +
+    scale_y_continuous(
+      name     = "P (mm)",
+      breaks   = seq(0, 450, by = 150),
+      sec.axis = sec_axis(~ . / fator_escala, name = "T (°C)", breaks = seq(0, 30, by = 10))
+    ) +
+    coord_cartesian(ylim = c(0, 500)) +
+    labs(title = nome_bacia, x = NULL) +
+    theme_minimal(base_size = 9.5) +
+    theme(
+      plot.title          = element_text(face = "bold", size = 10.5, color = "#084081", hjust = 0.5, margin = margin(b = 3)),
+      axis.title.y.left   = element_text(size = 8.5, face = "bold", color = "#084081", margin = margin(r = 3)),
+      axis.text.y.left    = element_text(size = 8, color = "gray20"),
+      axis.title.y.right  = element_text(size = 8.5, face = "bold", color = "#99000d", margin = margin(l = 3)),
+      axis.text.y.right   = element_text(size = 8, color = "#99000d"),
+      axis.text.x         = element_text(size = 8, color = "gray20"),
+      axis.ticks          = element_line(linewidth = 0.25, color = "gray50"),
+      panel.grid.minor    = element_blank(),
+      panel.grid.major    = element_line(color = "gray92", linewidth = 0.25),
+      plot.background     = element_rect(fill = "white", color = "gray60", linewidth = 0.5),
+      plot.margin         = margin(4, 6, 4, 5)
+    )
+  
+  ggplotGrob(p)
+}
+
+# 4. Construção e Exportação do Mapa Integrado
+
+p_mapa <- ggplot() +
+  #geom_sf(data = uf_pr, fill = "#fcfcfc", color = "gray50", linewidth = 0.6) +
+  geom_sf(data = bacias_proj, fill = "gray96", color = "gray85", linewidth = 0.3, linetype = "dashed")
+
+for (b in dados_bacias) {
+  p_mapa <- p_mapa +
+    geom_sf(data = b$shp, fill = "#2b83ba", color = "#084081", linewidth = 0.6, alpha = 0.65)
+}
+
+for (b in dados_bacias) {
+  pos <- caixas_pos[[b$cod]]
+  g_sub <- criar_grob_climograma(b$df_clim, b$nome)
+  
+  x_box_mid <- (pos$xmin + pos$xmax) / 2
+  y_box_mid <- (pos$ymin + pos$ymax) / 2
+  
+  p_mapa <- p_mapa +
+    annotate(
+      "curve",
+      x = b$cx, y = b$cy,
+      xend = x_box_mid, yend = y_box_mid,
+      curvature = pos$curv,
+      arrow = arrow(length = unit(0.18, "cm"), type = "closed"),
+      color = "#084081",
+      linewidth = 0.6
+    ) +
+    annotation_custom(
+      grob = g_sub,
+      xmin = pos$xmin, xmax = pos$xmax,
+      ymin = pos$ymin, ymax = pos$ymax
+    )
+}
+
+p_mapa_final <- p_mapa +
+  annotation_scale(
+    location = "bl", 
+    width_hint = 0.14, 
+    style = "ticks", 
+    text_cex = 0.65, 
+    line_width = 0.4, 
+    pad_x = unit(0.4, "cm"), 
+    pad_y = unit(0.35, "cm")
+  ) +
+  annotation_north_arrow(
+    location = "tl", 
+    which_north = "true",
+    height = unit(0.65, "cm"), 
+    width = unit(0.45, "cm"),
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.5, "cm"),
+    style = north_arrow_orienteering(fill = c("black", "black"), text_size = 0)
+  ) +
+  coord_sf(
+    xlim = c(x_min_plot, x_max_plot),
+    ylim = c(y_min_plot, y_max_plot),
+    expand = FALSE
+  ) +
+  theme_void() +
+  theme(
+    panel.background = element_rect(fill = "white", color = "gray80", linewidth = 0.5),
+    plot.margin      = margin(8, 8, 8, 8)
+  )
+
+print(p_mapa_final)
+
+ggsave(
+  filename = "/mnt/externo/mestrado_note/evapotranspiration_basin/results/plots_gerais/mapa_6_bacias_climatologia.png",
+  plot = p_mapa_final,
+  width = 14,
+  height = 8.6,
+  dpi = 600
+)
+#%%
 
 
 
@@ -655,3 +832,6 @@ write.csv(
   row.names = FALSE,
   fileEncoding = "UTF-8"
 )
+
+
+#%%

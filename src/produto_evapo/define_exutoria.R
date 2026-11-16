@@ -5,7 +5,10 @@
 #args <- list("Piquiri", "Piquiri")
 #args <- list("Tibagi", "Tibagi")
 #args <- list("Medio_Iguacu", c("Medio_Iguacu", "Baixo_Iguacu")) 
-args <- list("Baixo_Iguacu", c("Baixo_Iguacu")) 
+#args <- list("Baixo_Iguacu", c("Baixo_Iguacu")) 
+args <- list("Iguacu", c("Alto_Iguacu", "Medio_Iguacu", "Baixo_Iguacu"))
+#args<-  list("Itarare", "Itarare")
+#args<-  list("Cinzas"df_codigos_flu_estacao , "Cinzas")
 cod_bacia<-args[[1]]
 #%% --------------------- subir as bibliotecas 
 
@@ -63,6 +66,9 @@ df_codigos_flu <- st_transform(inventario_sf[inventario_sf$Tipo_Estacao == "Fluv
 
 pasta_saida <- file.path(paste0("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/", cod_bacia))
 if (!dir.exists(pasta_saida)) {dir.create(pasta_saida, recursive = TRUE);  message("Pasta criada: ", pasta_saida)}
+#bacia_buffer <- st_buffer(bacia, dist = 1000) # 5 km se projetado, ou 0.05 se WGS84
+#r_recorte <- crop(r, vect(bacia_buffer))
+
 r_recorte <- mask(crop(r, vect(bacia)), vect(bacia))
 
 #Atribui cota ao pontos_na_bacia 
@@ -77,7 +83,7 @@ pontos_na_bacia <- pontos_na_bacia %>%  left_join(disp_estacoes, by = c("Codigo"
 
 
 #%% --------------------- REPROCESSAR escolher a estação exutoria po disponibilidade e cota
-df_codigos_flu_estacao <- pontos_na_bacia %>%
+df_codigos_flu_estacao<- pontos_na_bacia %>%
   filter(!is.na(Cota), !is.na(n_dias)) %>%
    arrange(Cota, desc(n_dias)) 
 #%% --------------------- REPROCESSAR para cada bacia 
@@ -236,7 +242,7 @@ series_aux <- df_bacia1 %>%
 necessario_consistir <- TRUE
 } 
 
-if (cod_bacia == "Baixo_Iguacu") {
+if (cod_bacia == "Iguacu") { #"Baixo_Iguacu") {
 
 # Estações que serão a exutoria da bacia:
 df_estacao_10 <- df_codigos_flu_estacao %>% slice(10)
@@ -271,6 +277,20 @@ series_aux <- df_bacia1
 necessario_consistir <- TRUE
 }
 
+if (cod_bacia == "Cinza") { 
+
+# Estações que serão a exutoria da bacia:
+df_estacao_9 <- df_codigos_flu_estacao %>% slice(5)
+estacao_escolhida <- df_estacao_9$Codigo
+serie_alvo<- df_flu[, c('Data',df_estacao_9$Codigo)]
+
+necessario_consistir <- FALSE
+estacao_exutoria  <- estacao_escolhida
+estacoes_vertente <- NULL 
+series_aux <- NULL
+}
+
+
 { #plots teste
 #para teste:
 library(ggplot2)
@@ -299,8 +319,7 @@ ggplot(serie_alvo, aes(x = Data)) +
 }
 
 
-
-# %% --------------------------------  VOlta generico
+# %% --------------------------------  Volta generico
 
 # 1. Definir a pasta do Whitebox dentro da pasta de saída da bacia atual
 {
@@ -313,14 +332,29 @@ f_dem_recorte <- file.path(dir_wbt, "dem_recorte.tif")
 writeRaster(r_recorte, f_dem_recorte, overwrite = TRUE)
 #rm(r, r_recorte); gc()
 }
+
+bacia_atual <- if (exists("cod_bacia")) cod_bacia else args[[2]]
+f_hidro_ref <- file.path(dir_wbt, "hidrografia_bacia_iguacu.shp")
+
 # 3. Base hidrológica regional dentro da pasta da bacia
-preparar_base_hidro( r_mde    = f_dem_recorte, dir_base = dir_wbt, threshold = 5000)
+preparar_base_hidro(
+  r_mde        = f_dem_recorte, 
+  dir_base     = dir_wbt, 
+  threshold    = 5000,
+  shp_rios_ref = if (bacia_atual == "Iguacu" && file.exists(f_hidro_ref)) f_hidro_ref else NULL
+)
 
 # 4. Definição das estações de interesse
-todas_estacoes    <- c(estacao_exutoria, estacoes_vertente)
+todas_estacoes <- c(estacao_exutoria, estacoes_vertente)
 
 # 5. Delimitação e cálculo de área no mesmo diretório
-df_areas <- obter_areas_lote(codigos = todas_estacoes,df_estacoes = df_codigos_flu_estacao, dir_base = dir_wbt)
+df_areas <- obter_areas_lote(
+  codigos     = todas_estacoes,
+  df_estacoes = df_codigos_flu_estacao, 
+  dir_base    = dir_wbt,
+  cod_bacia   = bacia_atual,
+  bacia_ref   = if (bacia_atual == "Iguacu" && exists("bacia")) bacia else NULL
+)
 
 if (necessario_consistir) {
   message("[Consistência] Executando preenchimento de falhas por regressão...")
