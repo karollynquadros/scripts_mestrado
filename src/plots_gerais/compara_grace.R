@@ -19,87 +19,6 @@ library(dplyr)
 library(tidyr)
 library(purrr)
 
-# ==============================================================================
-# 1. Carregar os dados originais
-# ==============================================================================
-caminho_bin <- "/mnt/externo/mestrado_note/evapotranspiration_basin/data/grace/2026_recortado.bin"
-load(caminho_bin)
-
-# ==============================================================================
-# 2. Construir a grade espacial estendida (deslocada + bordas originais)
-# ==============================================================================
-# Grade original
-coords_orig <- df_grid_coords %>%
-  mutate(
-    lon_r = round(lon, 4),
-    lat_r = round(lat, 4),
-    grid_orig = grid_id
-  )
-
-# Grade deslocada (+0.5° para leste e norte)
-coords_desloc <- df_grid_coords %>%
-  mutate(
-    lon_r = round(lon + 0.5, 4),
-    lat_r = round(lat + 0.5, 4),
-    grid_fonte = grid_id  # de qual grid_id antigo vem o dado
-  )
-
-# Mapeamento espacial:
-# - Células da grade deslocada recebem dados de 'grid_fonte'
-# - Bordas que sobraram sem deslocamento recebem os dados do ponto original 'grid_orig'
-coords_unificadas <- full_join(
-  coords_desloc %>% select(lon_r, lat_r, grid_fonte),
-  coords_orig %>% select(lon_r, lat_r, grid_orig),
-  by = c("lon_r", "lat_r")
-) %>%
-  mutate(
-    # Prioriza o dado deslocado; se for borda sem deslocamento, usa o original
-    grid_atribuido = coalesce(grid_fonte, grid_orig)
-  ) %>%
-  arrange(desc(lat_r), lon_r) %>%
-  mutate(
-    grid_id_novo = sprintf("Grid_%04d", row_number()),
-    lon = lon_r,
-    lat = lat_r
-  )
-
-# Novo df_grid_coords completo e ordenado
-df_grid_coords_corrigido <- coords_unificadas %>%
-  select(grid_id = grid_id_novo, lon, lat)
-
-# ==============================================================================
-# 3. Reconstruir df_grid_historico para TODAS as datas
-# ==============================================================================
-# Extrai a coluna de datas
-datas_serie <- df_grid_historico$data
-
-# Cria uma matriz com as novas colunas referenciando os dados originais
-# Se houver algum grid_atribuido sem correspondência exata, preenche com NA
-vetor_correspondencia <- coords_unificadas$grid_atribuido
-
-# Constrói o novo data.frame histórico
-novas_colunas <- as.data.frame(
-  lapply(vetor_correspondencia, function(id_antigo) {
-    if (id_antigo %in% colnames(df_grid_historico)) {
-      df_grid_historico[[id_antigo]]
-    } else {
-      rep(NA_real_, nrow(df_grid_historico))
-    }
-  })
-)
-
-colnames(novas_colunas) <- coords_unificadas$grid_id_novo
-
-df_grid_historico_corrigido <- bind_cols(
-  tibble(data = datas_serie),
-  novas_colunas
-)
-
-# ==============================================================================
-# 4. Substituição das variáveis em memória
-# ==============================================================================
-df_grid_coords    <- df_grid_coords_corrigido
-df_grid_historico <- df_grid_historico_corrigido
 
 # Conferência da estrutura
 str(df_grid_coords)
@@ -221,4 +140,4 @@ p_final <- (p1 | p2) +
 #print(p_final)
 
 # Para salvar em alta resolução:
- ggsave("/mnt/externo/mestrado_note/evapotranspiration_basin/results/comparacao_evapo_global/mapa_comparativo_twsa_2021_05.png", plot = p_final, width = 11, height = 6, dpi = 300)
+ ggsave("/mnt/externo/mestrado_note/evapotranspiration_basin/results/plots_gerais/mapa_comparativo_twsa_2021_05.png", plot = p_final, width = 11, height = 6, dpi = 300)
