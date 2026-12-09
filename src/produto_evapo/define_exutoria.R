@@ -4,9 +4,9 @@
 #args <- list("Ivai", "Ivai")
 #args <- list("Piquiri", "Piquiri")
 #args <- list("Tibagi", "Tibagi")
-#args <- list("Medio_Iguacu", c("Medio_Iguacu", "Baixo_Iguacu")) 
-#args <- list("Baixo_Iguacu", c("Baixo_Iguacu")) 
-args <- list("Iguacu", c("Alto_Iguacu", "Medio_Iguacu", "Baixo_Iguacu"))
+#args <- list("Medio_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu")) 
+args <- list("Baixo_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu"))
+#args <- list("Iguacu", c("Alto_Iguacu", "Medio_Iguacu", "Baixo_Iguacu"))
 #args<-  list("Itarare", "Itarare")
 #args<-  list("Cinzas"df_codigos_flu_estacao , "Cinzas")
 cod_bacia<-args[[1]]
@@ -50,7 +50,6 @@ idx <- which(inventario_sf$Codigo == "64506000_conv_flu")
 inventario_sf$geometry[idx] <- st_sfc(st_point(c(-50.9950, st_coordinates(inventario_sf$geometry[idx])[, "Y"])), crs = st_crs(inventario_sf))
 
 
-# talvez precise disso: coords[1, 1] <-  
 # Estações que serão a exutoria da bacia:
 bacias <- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/bacias_parana/bacias_agregadas/bacias_agregadas.shp") %>% st_transform(4326)
 r <- rast("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/mesclado.tiff")
@@ -201,7 +200,7 @@ df_estacao_78 <- df_codigos_flu_estacao %>% slice(78)
 cod_78  <- df_estacao_78$Codigo
 serie_alvo_78<- df_flu[, c('Data',df_estacao_78$Codigo)]
 
-serie_alvo <- tibble(Data = df_flu$Data,"65883051_conv_flu" = coalesce(df_flu[[cod_78]], df_flu[[estacao_escolhida]]))
+serie_alvo <- tibble(Data = df_flu$Data,"65883051_tele_flu" = coalesce(df_flu[[cod_78]], df_flu[[estacao_escolhida]]))
 
 ###Como tem NA faremos o preenchimento com as afluentes
 # --- Vertente 1 ---
@@ -242,7 +241,7 @@ series_aux <- df_bacia1 %>%
 necessario_consistir <- TRUE
 } 
 
-if (cod_bacia == "Iguacu") { #"Baixo_Iguacu") {
+if (cod_bacia == "Baixo_Iguacu") {
 
 # Estações que serão a exutoria da bacia:
 df_estacao_10 <- df_codigos_flu_estacao %>% slice(10)
@@ -290,7 +289,6 @@ estacoes_vertente <- NULL
 series_aux <- NULL
 }
 
-
 { #plots teste
 #para teste:
 library(ggplot2)
@@ -318,22 +316,37 @@ ggplot(serie_alvo, aes(x = Data)) +
   theme_minimal(base_size = 12)
 }
 
-
-# %% --------------------------------  Volta generico
-
-# 1. Definir a pasta do Whitebox dentro da pasta de saída da bacia atual
-{
-dir_wbt <- file.path(pasta_saida, "whitebox_output")
-if (!dir.exists(dir_wbt)) dir.create(dir_wbt, recursive = TRUE)
-
-# 2. Recorte e salvamento do MDE dentro da pasta da bacia
-f_dem_recorte <- file.path(dir_wbt, "dem_recorte.tif")
-
-writeRaster(r_recorte, f_dem_recorte, overwrite = TRUE)
-#rm(r, r_recorte); gc()
+# 1. Corrige a coordenada diretamente em df_codigos_flu_estacao (usando st_geometry)
+idx <- which(df_codigos_flu_estacao$Codigo == "65883051_conv_flu")
+if (length(idx) > 0) {
+  st_geometry(df_codigos_flu_estacao)[idx] <- st_sfc(
+    st_point(c(-52.6067, -25.6198)),
+    crs = st_crs(df_codigos_flu_estacao)
+  )
+}
+# 1. Corrige a coordenada diretamente em df_codigos_flu_estacao (usando st_geometry)
+idx <- which(df_codigos_flu_estacao$Codigo == "65883051_tele_flu")
+if (length(idx) > 0) {
+  st_geometry(df_codigos_flu_estacao)[idx] <- st_sfc(
+    st_point(c(-52.6067, -25.6198)),
+    crs = st_crs(df_codigos_flu_estacao)
+  )
 }
 
-bacia_atual <- if (exists("cod_bacia")) cod_bacia else args[[2]]
+# %% --------------------------------  Volta generico
+# 1. Definir a pasta do Whitebox dentro da pasta de saída da bacia atual
+{
+  dir_wbt <- file.path(pasta_saida, "whitebox_output")
+  if (!dir.exists(dir_wbt)) dir.create(dir_wbt, recursive = TRUE)
+
+  # 2. Recorte e salvamento do MDE dentro da pasta da bacia
+  f_dem_recorte <- file.path(dir_wbt, "dem_recorte.tif")
+  writeRaster(r_recorte, f_dem_recorte, overwrite = TRUE)
+}
+
+bacia_atual <- if (exists("cod_bacia")) cod_bacia else args[[1]]
+bacia_norm  <- tolower(bacia_atual)
+eh_iguacu   <- bacia_norm %in% c("iguacu", "alto_iguacu")
 f_hidro_ref <- file.path(dir_wbt, "hidrografia_bacia_iguacu.shp")
 
 # 3. Base hidrológica regional dentro da pasta da bacia
@@ -341,23 +354,77 @@ preparar_base_hidro(
   r_mde        = f_dem_recorte, 
   dir_base     = dir_wbt, 
   threshold    = 5000,
-  shp_rios_ref = if (bacia_atual == "Iguacu" && file.exists(f_hidro_ref)) f_hidro_ref else NULL
+  shp_rios_ref = if (eh_iguacu && file.exists(f_hidro_ref)) f_hidro_ref else NULL
 )
 
 # 4. Definição das estações de interesse
 todas_estacoes <- c(estacao_exutoria, estacoes_vertente)
 
-# 5. Delimitação e cálculo de área no mesmo diretório
+# 5. Delimitação inicial e cálculo de área
 df_areas <- obter_areas_lote(
   codigos     = todas_estacoes,
   df_estacoes = df_codigos_flu_estacao, 
   dir_base    = dir_wbt,
   cod_bacia   = bacia_atual,
-  bacia_ref   = if (bacia_atual == "Iguacu" && exists("bacia")) bacia else NULL
+  bacia_ref   = if (eh_iguacu && exists("bacia")) bacia else NULL
 )
 
+# 5B. CORREÇÃO GEOMÉTRICA PARA BACIAS COMPOSTAS (MEDIO_IGUACU E BAIXO_IGUACU)
+
+dir_raiz_evapo <- dirname(pasta_saida) # .../results/produto_evapo
+
+# Caminhos das bacias a montante já delimitadas
+f_shp_alto  <- file.path(dir_raiz_evapo, "Alto_Iguacu",  "whitebox_output", "estacao_26025035_tele_flu", "delimitada.shp")
+f_shp_medio <- file.path(dir_raiz_evapo, "Medio_Iguacu", "whitebox_output", "estacao_65883051_conv_flu", "delimitada.shp")
+
+if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
+  message("[Geometria Incremental] Recortando área de montante para: ", bacia_atual)
+  
+  f_shp_atual <- file.path(dir_wbt, paste0("estacao_", estacao_exutoria), "delimitada.shp")
+  shp_atual   <- st_read(f_shp_atual, quiet = TRUE) %>% st_make_valid()
+  
+  if (bacia_norm == "medio_iguacu") {
+    if (!file.exists(f_shp_alto)) stop("Shape do Alto_Iguacu não encontrado em: ", f_shp_alto)
+    shp_montante <- st_read(f_shp_alto, quiet = TRUE) %>%
+      st_transform(st_crs(shp_atual)) %>%
+      st_make_valid() %>%
+      st_union()
+    
+  } else if (bacia_norm == "baixo_iguacu") {
+    if (!file.exists(f_shp_alto) || !file.exists(f_shp_medio)) {
+      stop("Shapes do Alto_Iguacu ou Medio_Iguacu não encontrados para recortar o Baixo_Iguacu!")
+    }
+    shp_alto <- st_read(f_shp_alto, quiet = TRUE) %>%
+      st_transform(st_crs(shp_atual)) %>%
+      st_make_valid()
+    shp_medio <- st_read(f_shp_medio, quiet = TRUE) %>%
+      st_transform(st_crs(shp_atual)) %>%
+      st_make_valid()
+    
+    # Une Alto + Médio para remover tudo a montante sem deixar artefatos de borda
+    shp_montante <- st_union(st_union(shp_alto), st_union(shp_medio)) %>% st_make_valid()
+  }
+  
+  # Subtração espacial (buffer de 0.0001° / ~10m evita lascas geométricas na fronteira)
+  shp_incremental <- suppressWarnings(st_difference(st_union(shp_atual), st_buffer(shp_montante, 0.0001))) %>%
+    st_make_valid() %>%
+    st_as_sf()
+  
+  # Sobrescreve o delimitada.shp da exutória com a bacia incremental já corrigida
+  st_write(shp_incremental, f_shp_atual, delete_layer = TRUE, quiet = TRUE)
+  
+  # Atualiza a área da exutória em df_areas para refletir apenas a área incremental
+  area_inc_geom_km2 <- as.numeric(sum(st_area(shp_incremental))) / 1e6
+  df_areas$area_km2[df_areas$Codigo == as.character(estacao_exutoria)] <- area_inc_geom_km2
+  
+  message(sprintf("[Geometria Incremental] Nova área incremental da exutória: %.2f km²", area_inc_geom_km2))
+}
+
+
+# 6. CONSISTÊNCIA E PREENCHIMENTO DE FALHAS (EM m³/s)
+
 if (necessario_consistir) {
-  message("[Consistência] Executando preenchimento de falhas por regressão...")
+  message("[Consistência] Executando preenchimento de falhas por vazão específica...")
   dados_finais <- preencher_falhas_regressao_generica(
     df_alvo       = serie_alvo,
     df_auxiliares = series_aux,
@@ -367,11 +434,9 @@ if (necessario_consistir) {
 } else {
   message("[Consistência] Bacia sem necessidade de consistência. Mantendo série original.")
   
-  # Garante que acha a coluna de vazão mesmo se tiver o código numérico da estação
   col_val <- setdiff(names(serie_alvo), "Data")[1]
   val_original <- serie_alvo[[col_val]]
   
-  # Cria a mesma estrutura de colunas que a função de regressão retorna
   dados_finais <- data.frame(
     Data       = serie_alvo$Data,
     original   = val_original,
@@ -380,26 +445,77 @@ if (necessario_consistir) {
   )
 }
 
+
+# 7. SALVAMENTO DO DADO BRUTO (m³/s) E CONVERSÃO INCREMENTAL PARA LÂMINA (mm/dia)
+
 area_exut_km2 <- df_areas$area_km2[df_areas$Codigo == as.character(estacao_exutoria)]
 if (length(area_exut_km2) == 0 || is.na(area_exut_km2)) {
   stop("Área da exutória ", estacao_exutoria, " não encontrada em df_areas!")
 }
 
-area_exut_m2 <- area_exut_km2 * 1e6
-fator_mm_dia <- (86400 / area_exut_m2) * 1000
+dir_dados <- file.path(pasta_saida, "df_data")
+if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 
-# Agora 'dados_finais' terá SEMPRE as colunas em m³/s e em mm/dia
-dados_finais <- dados_finais %>%
-  mutate(
-    original_mm   = original * fator_mm_dia,
-    preenchido_mm = preenchido * fator_mm_dia,
-    completo_mm   = completo * fator_mm_dia
+# 7.1 Salva SEMPRE a vazão bruta TOTAL na exutória atual (em m³/s)
+# (Necessário para que a próxima bacia a jusante possa subtrair a vazão inteira de montante)
+df_flu_bruto <- dados_finais %>%
+  transmute(
+    Data      = Data,
+    vazao_m3s = completo,
+    area_km2  = area_exut_km2
   )
+
+save(df_flu_bruto, file = file.path(dir_dados, "df_flu_bruto.bin"))
+
+# 7.2 Subtração da vazão de montante (se composta) + conversão para lâmina (mm/dia)
+fator_mm_dia <- (86400 / (area_exut_km2 * 1e6)) * 1000
+
+if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
+  
+  bacia_montante_nome <- if (bacia_norm == "medio_iguacu") "Alto_Iguacu" else "Medio_Iguacu"
+  f_bruto_montante    <- file.path(dir_raiz_evapo, bacia_montante_nome, "df_data", "df_flu_bruto.bin")
+  
+  if (!file.exists(f_bruto_montante)) {
+    stop("Arquivo df_flu_bruto.bin de montante não encontrado em: ", f_bruto_montante)
+  }
+  
+  message("[Vazão Incremental] Subtraindo vazão bruta de ", bacia_montante_nome, "...")
+  
+  env_mon <- new.env()
+  load(f_bruto_montante, envir = env_mon)
+  df_montante <- env_mon$df_flu_bruto
+  
+  # Atualiza dados_finais com as séries incrementais (m³/s e mm/dia) para os plots e CSV
+  dados_finais <- left_join(
+    dados_finais,
+    df_montante %>% select(Data, vazao_mon = vazao_m3s),
+    by = "Data"
+  ) %>%
+    mutate(
+      original      = original - vazao_mon,
+      preenchido    = preenchido - vazao_mon,
+      completo      = completo - vazao_mon,
+      original_mm   = original * fator_mm_dia,
+      preenchido_mm = preenchido * fator_mm_dia,
+      completo_mm   = completo * fator_mm_dia
+    ) %>%
+    select(-vazao_mon)
+  
+} else {
+  # Bacias simples (Alto_Iguacu, Ivai, Piquiri, Tibagi, Iguacu total)
+  dados_finais <- dados_finais %>%
+    mutate(
+      original_mm   = original * fator_mm_dia,
+      preenchido_mm = preenchido * fator_mm_dia,
+      completo_mm   = completo * fator_mm_dia
+    )
+}
 
 df_flu_bacia <- dados_finais %>%
   select(Data, exult = completo_mm)
-## preenchido é com a regressão linear multipla e completo é com a regressao linear simples POR CIMA de tudo
 
+save(df_flu_bacia, file = file.path(dir_dados, "df_flu_bacia.bin"))
+## preenchido é com vazão especifica e completo é com a regressao linear simples POR CIMA de tudo
 #%% --------------------- Executa a geração dos 2 mapas, o gráfico temporal e a exportação CSV
 
 dados_mm <- gerar_produtos_hidro_e_plots(
@@ -422,24 +538,6 @@ df_flu_bacia <- dados_finais %>% select(Data, exult = completo_mm)
 # Define o caminho da subpasta e cria recursivamente se não existir
 dir_dados <- file.path(pasta_saida, "df_data")
 if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
-
-if(cod_bacia == "Medio_Iguacu") { 
-df_flu_bacia_medio_iguacu<-df_flu_bacia
-load("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/Alto_Iguacu/df_data/df_flu_bacia.bin")
-df_flu_bacia_alto_iguacu <-df_flu_bacia
-
-df_flu_bacia_medio_iguacu$exult <- df_flu_bacia_medio_iguacu$exult - df_flu_bacia_alto_iguacu$exult
-df_flu_bacia<-df_flu_bacia_medio_iguacu
-}
-
-if(cod_bacia == "Baixo_Iguacu") { 
-df_flu_bacia_baixo_iguacu<-df_flu_bacia
-load("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/Medio_Iguacu/df_data/df_flu_bacia.bin")
-df_flu_bacia_medio_iguacu <-df_flu_bacia
-
-df_flu_bacia_baixo_iguacu$exult <- df_flu_bacia_baixo_iguacu$exult - df_flu_bacia_medio_iguacu$exult
-df_flu_bacia<-df_flu_bacia_baixo_iguacu
-}
 
 #%% plot
 ggplot(df_flu_bacia, aes(x = Data, y = exult)) +

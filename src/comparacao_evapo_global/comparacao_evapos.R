@@ -167,7 +167,180 @@ ggsave(
   bg       = "white"
 )
 
-#%% # 4. PARTE 2: TABELA DE MÉTRICAS (RMSE E CORRELAÇÃO DE PEARSON)
+#%% # 5. PARTE 3: DIAGRAMA DE TAYLOR (1 LINHA x 2 COLUNAS: MENSAL vs. CLIMATOLOGIA)
+library(lubridate)
+library(patchwork)
+
+# 1. Preparar os dados da Série Mensal Completa
+df_mensal_long <- df_todas_bacias %>%
+  select(Bacia = nome_exibicao, Data_Mes, obs = evapo, evapo_modis, evapo_era5) %>%
+  filter(!is.na(obs)) %>%
+  pivot_longer(
+    cols = c(evapo_modis, evapo_era5),
+    names_to = "Produto",
+    values_to = "mod"
+  ) %>%
+  mutate(
+    Escala  = "Série Mensal Completa",
+    Produto = recode(
+      Produto,
+      "evapo_modis" = "MODIS (MOD16A2GF)",
+      "evapo_era5"  = "ERA5-Land"
+    )
+  ) %>%
+  filter(!is.na(mod))
+
+# 2. Preparar os dados da Climatologia Mensal (Ciclo Médio - 12 meses por bacia)
+df_clim_long <- df_todas_bacias %>%
+  mutate(Mes = month(Data_Mes)) %>%
+  group_by(Bacia = nome_exibicao, Mes) %>%
+  summarise(
+    obs         = mean(evapo,       na.rm = TRUE),
+    evapo_modis = mean(evapo_modis, na.rm = TRUE),
+    evapo_era5  = mean(evapo_era5,  na.rm = TRUE),
+    .groups     = "drop"
+  ) %>%
+  pivot_longer(
+    cols = c(evapo_modis, evapo_era5),
+    names_to = "Produto",
+    values_to = "mod"
+  ) %>%
+  mutate(
+    Escala  = "Climatologia Mensal (12 meses)",
+    Produto = recode(
+      Produto,
+      "evapo_modis" = "MODIS (MOD16A2GF)",
+      "evapo_era5"  = "ERA5-Land"
+    )
+  ) %>%
+  filter(!is.na(mod))
+
+# 3. Função para gerar cada painel do Diagrama de Taylor
+criar_painel_taylor <- function(df_escala, titulo_painel) {
+  
+  # Calcula coordenadas exatas (x, y) normalizadas por bacia
+  dados_pontos <- df_escala %>%
+    group_by(Bacia, Produto) %>%
+    summarise(
+      r       = cor(obs, mod, use = "complete.obs"),
+      sd_norm = sd(mod, na.rm = TRUE) / sd(obs, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      x = sd_norm * r,
+      y = sd_norm * sin(acos(pmin(pmax(r, -1), 1)))
+    )
+  
+  # Gera o fundo polar original do openair
+  res_taylor <- TaylorDiagram(
+    mydata    = df_escala,
+    obs       = "obs",
+    mod       = "mod",
+    group     = "Produto",
+    normalise = TRUE,
+    plot      = FALSE
+  )
+  
+  p_base <- res_taylor$plot
+  
+  # Remove os pontos cinzas padrão do openair
+  p_base$layers <- Filter(function(layer) !inherits(layer$geom, "GeomPoint"), p_base$layers)
+  
+  # Edita camadas de texto: apaga "Centered RMS error" e traduz "Correlation"
+  p_base$layers <- lapply(p_base$layers, function(layer) {
+    if (inherits(layer$geom, c("GeomText", "GeomLabel"))) {
+      if (!is.null(layer$data) && "label" %in% names(layer$data)) {
+        layer$data <- layer$data %>%
+          filter(!grepl("Centered|RMS", label, ignore.case = TRUE)) %>%
+          mutate(label = gsub("Correlation", "Correlação", label, ignore.case = TRUE))
+      }
+      if (!is.null(layer$aes_params$label)) {
+        if (grepl("Centered|RMS", layer$aes_params$label, ignore.case = TRUE)) {
+          return(NULL)
+        }
+        layer$aes_params$label <- gsub("Correlation", "Correlação", layer$aes_params$label, ignore.case = TRUE)
+      }
+    }
+    layer
+  })
+  p_base$layers <- Filter(Negate(is.null), p_base$layers)
+  
+  cores_bacias <- c(
+    "Alto Iguaçu"  = "#1b9e77",
+    "Médio Iguaçu" = "#d95f02",
+    "Baixo Iguaçu" = "#7570b3",
+    "Ivaí"         = "#e7298a",
+    "Piquiri"      = "#66a61e",
+    "Tibagi"       = "#e6ab02"
+  )
+  
+  # Adiciona os pontos sem alterar o sistema polar do openair
+  p_base +
+    geom_point(
+      data  = dados_pontos,
+      aes(x = x, y = y, color = Bacia, shape = Produto),
+      size  = 2.1,
+      alpha = 0.80
+    ) +
+    scale_color_manual(values = cores_bacias, name = "Bacia:") +
+    scale_shape_manual(
+      values = c("MODIS (MOD16A2GF)" = 17, "ERA5-Land" = 15),
+      name   = "Produto:"
+    ) +
+    guides(
+      color = guide_legend(nrow = 2, byrow = TRUE, override.aes = list(shape = 19, size = 2.4, alpha = 1)),
+      shape = guide_legend(nrow = 2, byrow = TRUE, override.aes = list(size = 2.4, alpha = 1))
+    ) +
+    labs(
+      title = titulo_painel,
+      x     = "Desvio Padrão Normalizado",
+      y     = "Desvio Padrão Normalizado"
+    ) +
+    theme(
+      plot.title      = element_text(face = "bold", size = 10.5, hjust = 0, color = "#222222"),
+      plot.margin     = margin(5, 8, 5, 8),
+      legend.title    = element_text(face = "bold", size = 9),
+      legend.text     = element_text(size = 8.5),
+      legend.key.size = unit(0.4, "cm"),
+      legend.spacing.x = unit(0.3, "cm")
+    )
+}
+
+# 4. Cria os dois gráficos individuais
+p_taylor_mensal <- criar_painel_taylor(df_mensal_long, "(a) Série Mensal Completa")
+p_taylor_clim   <- criar_painel_taylor(df_clim_long,   "(b) Climatologia Mensal (Ciclo Médio)")
+
+# 5. Une em 1 linha x 2 colunas com legendas lado a lado na parte inferior
+p_taylor_duplo <- (p_taylor_mensal + p_taylor_clim) +
+  plot_layout(ncol = 2, guides = "collect") &
+  theme(
+    legend.position   = "bottom",
+    legend.box        = "horizontal",
+    legend.box.just   = "center",
+    legend.box.spacing = unit(0.2, "cm"),
+    legend.margin     = margin(0, 0, 0, 0)
+  )
+
+# 6. Salva em alta resolução (proporção mais compacta: 10.5 x 5.4 in)
+ggsave(
+  filename = file.path(pasta_saida, "diagrama_taylor_mensal_e_climatologia.png"),
+  plot     = p_taylor_duplo,
+  width    = 10.5,
+  height   = 5.4,
+  dpi      = 300,
+  bg       = "white"
+)
+#%%  ###################### tabela de taylor
+
+library(dplyr)
+library(tidyr)
+library(lubridate)
+library(ggplot2)
+library(openair)
+library(patchwork)
+library(knitr)
+
+#%% # 4. PARTE 2: TABELA DE MÉTRICAS (RMSE, CORRELAÇÃO DE PEARSON E PBIAS)
 calc_rmse <- function(sim, obs) {
   validos <- !is.na(sim) & !is.na(obs)
   sqrt(mean((sim[validos] - obs[validos])^2))
@@ -175,6 +348,11 @@ calc_rmse <- function(sim, obs) {
 
 calc_r <- function(sim, obs) {
   cor(sim, obs, use = "complete.obs", method = "pearson")
+}
+
+calc_pbias <- function(sim, obs) {
+  validos <- !is.na(sim) & !is.na(obs)
+  100 * sum(sim[validos] - obs[validos]) / sum(obs[validos])
 }
 
 calcular_tabela_bacia <- function(df, rotulo_bacia) {
@@ -193,6 +371,11 @@ calcular_tabela_bacia <- function(df, rotulo_bacia) {
       calc_r(df$eto_xavier,  df$evapo),
       calc_r(df$evapo_modis, df$evapo),
       calc_r(df$evapo_era5,  df$evapo)
+    ),
+    PBIAS      = c(
+      calc_pbias(df$eto_xavier,  df$evapo),
+      calc_pbias(df$evapo_modis, df$evapo),
+      calc_pbias(df$evapo_era5,  df$evapo)
     )
   )
   
@@ -221,6 +404,11 @@ calcular_tabela_bacia <- function(df, rotulo_bacia) {
       calc_r(df_clim$xavier_clim, df_clim$balanco_clim),
       calc_r(df_clim$modis_clim,  df_clim$balanco_clim),
       calc_r(df_clim$era5_clim,   df_clim$balanco_clim)
+    ),
+    PBIAS      = c(
+      calc_pbias(df_clim$xavier_clim, df_clim$balanco_clim),
+      calc_pbias(df_clim$modis_clim,  df_clim$balanco_clim),
+      calc_pbias(df_clim$era5_clim,   df_clim$balanco_clim)
     )
   )
   
@@ -241,10 +429,11 @@ tabela_serie_geral <- calcular_tabela_bacia(df_todas_bacias, "Série Geral (Toda
 tabela_metricas_final <- bind_rows(tabela_por_bacia, tabela_serie_geral) %>%
   mutate(
     RMSE       = round(RMSE, 2),
-    Correlacao = round(Correlacao, 3)
+    Correlacao = round(Correlacao, 3),
+    PBIAS      = round(PBIAS, 2)
   )
 
-print(kable(tabela_metricas_final, align = "lllcc"))
+print(kable(tabela_metricas_final, align = "lllccc"))
 
 write.csv(
   tabela_metricas_final,
@@ -252,121 +441,162 @@ write.csv(
   row.names = FALSE,
   fileEncoding = "UTF-8"
 )
-#%% # 5. PARTE 3: GRÁFICOS DAS MÉTRICAS (SÉRIE COMPLETA vs. CLIMATOLOGIA)
 
-# Ordem das bacias no eixo Y (de cima para baixo, terminando na Série Geral)
-ordem_bacias_plot <- c(
-  sapply(bacias_info, function(x) x$nome_exibicao),
-  "Série Geral (Todas as Bacias)"
-)
+#%% # 5. PARTE 3: DIAGRAMA DE TAYLOR (1 LINHA x 2 COLUNAS: MENSAL vs. CLIMATOLOGIA)
 
-# Preparar dados em formato longo para plotar RMSE e Correlação lado a lado
-df_plot_metricas <- tabela_metricas_final %>%
+# 1. Preparar os dados da Série Mensal Completa
+df_mensal_long <- df_todas_bacias %>%
+  select(Bacia = nome_exibicao, Data_Mes, obs = evapo, evapo_modis, evapo_era5) %>%
+  filter(!is.na(obs)) %>%
+  pivot_longer(
+    cols = c(evapo_modis, evapo_era5),
+    names_to = "Produto",
+    values_to = "mod"
+  ) %>%
   mutate(
-    Bacia = factor(Bacia, levels = rev(ordem_bacias_plot)), # rev() coloca Alto Iguaçu no topo
-    Comparacao = factor(
-      Comparacao,
-      levels = c("Balanço vs MODIS", "Balanço vs ERA5", "Balanço vs Xavier")
+    Escala  = "Série Mensal Completa",
+    Produto = recode(
+      Produto,
+      "evapo_modis" = "MODIS (MOD16A2GF)",
+      "evapo_era5"  = "ERA5-Land"
     )
+  ) %>%
+  filter(!is.na(mod))
+
+# 2. Preparar os dados da Climatologia Mensal (Ciclo Médio - 12 meses por bacia)
+df_clim_long <- df_todas_bacias %>%
+  mutate(Mes = month(Data_Mes)) %>%
+  group_by(Bacia = nome_exibicao, Mes) %>%
+  summarise(
+    obs         = mean(evapo,       na.rm = TRUE),
+    evapo_modis = mean(evapo_modis, na.rm = TRUE),
+    evapo_era5  = mean(evapo_era5,  na.rm = TRUE),
+    .groups     = "drop"
   ) %>%
   pivot_longer(
-    cols = c(RMSE, Correlacao),
-    names_to = "Metrica",
-    values_to = "Valor"
+    cols = c(evapo_modis, evapo_era5),
+    names_to = "Produto",
+    values_to = "mod"
   ) %>%
   mutate(
-    Metrica = factor(
-      Metrica,
-      levels = c("RMSE", "Correlacao"),
-      labels = c("RMSE (mm/mês)", "Correlação de Pearson (r)")
+    Escala  = "Climatologia Mensal (12 meses)",
+    Produto = recode(
+      Produto,
+      "evapo_modis" = "MODIS (MOD16A2GF)",
+      "evapo_era5"  = "ERA5-Land"
     )
-  )
+  ) %>%
+  filter(!is.na(mod))
 
-# Mesma paleta de cores das séries temporais para manter consistência visual
-cores_comparacao <- c(
-  "Balanço vs MODIS"  = "#d95f02", # Laranja Queimado
-  "Balanço vs ERA5"   = "#084081", # Azul Marinho
-  "Balanço vs Xavier" = "#009E73"  # Verde Teal
-)
-
-# Função geradora do gráfico para cada escala
-plotar_metricas <- function(escala_alvo, titulo_grafico) {
-  df_sub <- df_plot_metricas %>%
-    filter(Escala == escala_alvo)
+# 3. Função para gerar cada painel do Diagrama de Taylor
+criar_painel_taylor <- function(df_escala, titulo_painel) {
   
-  ggplot(df_sub, aes(x = Valor, y = Bacia, fill = Comparacao)) +
-    geom_col(
-      position = position_dodge(width = 0.78),
-      width = 0.7,
-      alpha = 0.92
+  # Calcula coordenadas exatas (x, y) normalizadas por bacia
+  dados_pontos <- df_escala %>%
+    group_by(Bacia, Produto) %>%
+    summarise(
+      r       = cor(obs, mod, use = "complete.obs"),
+      sd_norm = sd(mod, na.rm = TRUE) / sd(obs, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      x = sd_norm * r,
+      y = sd_norm * sin(acos(pmin(pmax(r, -1), 1)))
+    )
+  
+  # Gera o fundo polar original do openair
+  res_taylor <- TaylorDiagram(
+    mydata    = df_escala,
+    obs       = "obs",
+    mod       = "mod",
+    group     = "Produto",
+    normalise = TRUE,
+    plot      = FALSE
+  )
+  
+  p_base <- res_taylor$plot
+  
+  # Remove os pontos cinzas padrão do openair
+  p_base$layers <- Filter(function(layer) !inherits(layer$geom, "GeomPoint"), p_base$layers)
+  
+  # Edita camadas de texto: apaga "Centered RMS error" e traduz "Correlation"
+  p_base$layers <- lapply(p_base$layers, function(layer) {
+    if (inherits(layer$geom, c("GeomText", "GeomLabel"))) {
+      if (!is.null(layer$data) && "label" %in% names(layer$data)) {
+        layer$data <- layer$data %>%
+          filter(!grepl("Centered|RMS", label, ignore.case = TRUE)) %>%
+          mutate(label = gsub("Correlation", "Correlação", label, ignore.case = TRUE))
+      }
+      if (!is.null(layer$aes_params$label)) {
+        if (grepl("Centered|RMS", layer$aes_params$label, ignore.case = TRUE)) {
+          return(NULL)
+        }
+        layer$aes_params$label <- gsub("Correlation", "Correlação", layer$aes_params$label, ignore.case = TRUE)
+      }
+    }
+    layer
+  })
+  p_base$layers <- Filter(Negate(is.null), p_base$layers)
+  
+  cores_bacias <- c(
+    "Alto Iguaçu"  = "#1b9e77",
+    "Médio Iguaçu" = "#d95f02",
+    "Baixo Iguaçu" = "#7570b3",
+    "Ivaí"         = "#e7298a",
+    "Piquiri"      = "#66a61e",
+    "Tibagi"       = "#e6ab02"
+  )
+  
+  # Adiciona os pontos sem alterar o sistema polar do openair
+  p_base +
+    geom_point(
+      data  = dados_pontos,
+      aes(x = x, y = y, color = Bacia, shape = Produto),
+      size  = 2.3,
+      alpha = 0.80
     ) +
-    # Rótulos numéricos na ponta de cada barra
-    geom_text(
-      aes(
-        label = ifelse(grepl("RMSE", Metrica), sprintf("%.1f", Valor), sprintf("%.2f", Valor)),
-        hjust = ifelse(Valor < 0, 1.15, -0.15) # Ajusta lado se houver correlação negativa
-      ),
-      position = position_dodge(width = 0.78),
-      size = 3.1,
-      fontface = "bold",
-      color = "#222222"
+    scale_color_manual(values = cores_bacias, name = "Bacia Hidrográfica") +
+    scale_shape_manual(
+      values = c("MODIS (MOD16A2GF)" = 17, "ERA5-Land" = 15),
+      name   = "Produto"
     ) +
-    facet_wrap(~ Metrica, scales = "free_x") +
-    scale_fill_manual(values = cores_comparacao) +
-    scale_x_continuous(expand = expansion(mult = c(0.05, 0.18))) +
+    guides(
+      color = guide_legend(override.aes = list(shape = 19, size = 2.6, alpha = 1)),
+      shape = guide_legend(override.aes = list(size = 2.6, alpha = 1))
+    ) +
     labs(
-      title = titulo_grafico,
-      x = NULL,
-      y = NULL,
-      fill = NULL
+      title = titulo_painel,
+      x     = "Desvio Padrão Normalizado",
+      y     = "Desvio Padrão Normalizado"
     ) +
-    theme_minimal(base_size = 12) +
     theme(
-      plot.title       = element_text(face = "bold", size = 13, color = "#222222", hjust = 0.5),
-      legend.position  = "bottom",
-      legend.text      = element_text(size = 10.5),
-      strip.text       = element_text(face = "bold", size = 11.5, color = "#333333"),
-      strip.background = element_rect(fill = "#f4f4f4", color = NA),
-      axis.text.y      = element_text(face = "bold", color = "#222222", size = 10.5),
-      panel.grid.minor = element_blank(),
-      panel.grid.major.y = element_blank(),
-      panel.spacing.x  = unit(1.5, "lines")
+      plot.title   = element_text(face = "bold", size = 12, hjust = 0.5, color = "#222222"),
+      legend.title = element_text(face = "bold", size = 10),
+      legend.text  = element_text(size = 9.5)
     )
 }
 
-# --- GRÁFICO 1: Série Mensal Completa ---
-p_metricas_serie <- plotar_metricas(
-  escala_alvo    = "Série Mensal Completa",
-  titulo_grafico = "Desempenho Estatístico — Série Mensal Completa"
-)
+# 4. Cria os dois painéis individuais
+p_taylor_mensal <- criar_painel_taylor(df_mensal_long, "(a) Série Mensal Completa")
+p_taylor_clim   <- criar_painel_taylor(df_clim_long,   "(b) Climatologia Mensal (Ciclo Médio)")
 
-print(p_metricas_serie)
+# 5. Une em 1 linha x 2 colunas com legenda compartilhada na base
+p_taylor_duplo <- (p_taylor_mensal + p_taylor_clim) +
+  plot_layout(ncol = 2, guides = "collect") &
+  theme(legend.position = "bottom", legend.box = "vertical")
 
+print(p_taylor_duplo)
+
+# 6. Salva em alta resolução (300 DPI)
 ggsave(
-  filename = file.path(pasta_saida, "grafico_metricas_serie_completa.png"),
-  plot     = p_metricas_serie,
+  filename = file.path(pasta_saida, "diagrama_taylor_mensal_e_climatologia.png"),
+  plot     = p_taylor_duplo,
   width    = 12,
-  height   = 6.5,
+  height   = 6.8,
   dpi      = 300,
   bg       = "white"
 )
 
-# --- GRÁFICO 2: Climatologia Mensal (12 meses) ---
-p_metricas_clim <- plotar_metricas(
-  escala_alvo    = "Climatologia Mensal (12 meses)",
-  titulo_grafico = "Desempenho Estatístico — Climatologia Mensal (Ciclo Médio)"
-)
-
-print(p_metricas_clim)
-
-ggsave(
-  filename = file.path(pasta_saida, "grafico_metricas_climatologia.png"),
-  plot     = p_metricas_clim,
-  width    = 12,
-  height   = 6.5,
-  dpi      = 300,
-  bg       = "white"
-)
 
 
 #%% # 6. PARTE 4: CORRELAÇÃO EVAPO BALANÇO x TEMPERATURA MÉDIA XAVIER (POR BACIA)
@@ -782,3 +1012,35 @@ ggsave(
   dpi      = 300,
   bg       = "white"
 )
+#%% taylor 
+# Define o caminho do arquivo de saída
+caminho_taylor <- paste0(pasta_saida, "diagrama_taylor_bacias.png")
+
+# 1. Abre o dispositivo gráfico em alta resolução (300 DPI)
+png(
+  filename = caminho_taylor,
+  width    = 10,        # Largura em polegadas (ideal para 2 painéis lado a lado)
+  height   = 5.5,       # Altura em polegadas
+  units    = "in",
+  res      = 300        # Resolução padrão para dissertações e artigos
+)
+
+# 2. Gera o gráfico
+TaylorDiagram(
+  mydata    = df_taylor,
+  obs       = "evapo",
+  mod       = "mod",
+  group     = "Bacias",
+  type      = "Produto",
+  normalise = TRUE,
+  cols      = c("#1b9e77", "#d95f02", "#7570b3", "#e7298a", "#66a61e", "#e6ab02"),
+  pch       = 19,
+  cex       = 0.3,
+  key       = list(cex = 0.3),
+  xlab      = "Desvio Padrão Normalizado",
+  ylab      = "Desvio Padrão Normalizado",
+  main      = ""
+)
+
+# 3. Fecha o dispositivo e grava o arquivo no disco
+dev.off()

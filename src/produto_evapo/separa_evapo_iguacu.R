@@ -2,6 +2,10 @@
 iguacu_delimitada <- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/Iguacu/whitebox_output/estacao_25345435_tele_flu/delimitada.shp")
 iguacu_delimitada<- st_make_valid(iguacu_delimitada)
 
+Alto_Iguacu_delimitada<-st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/Alto_Iguacu/whitebox_output/estacao_26025035_tele_flu/delimitada.shp")
+Alto_Iguacu_delimitada<- st_make_valid(Alto_Iguacu_delimitada)
+
+
 bacias <- st_read("/mnt/externo/mestrado_note/evapotranspiration_basin/data/shapes/bacias_parana/bacias_agregadas/bacias_agregadas.shp") %>% st_transform(4326)
 Alto_Iguacu <- bacias[bacias$bacia_nome %in% "Alto_Iguacu", ]
 Medio_Iguacu <- bacias[bacias$bacia_nome %in% "Medio_Iguacu", ]

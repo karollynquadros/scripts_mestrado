@@ -15,7 +15,7 @@ library(whitebox)
 library(lubridate)
 library(dplyr)
 library(zoo)
-
+source("funcoes_balanco.R")
 
 #%% --------------------- Importar arquivos espaciais
 load("/mnt/externo/mestrado_note/evapotranspiration_basin/data/grace/2026_recortado.bin")
@@ -24,20 +24,20 @@ sf_grid_coords <- st_as_sf(df_grid_coords, coords = c("lon", "lat"), crs = 4326)
 
 # %% # definindo a bacia
 
-##args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
-##args <- list("Ivai", "estacao_64693000_conv_flu")
+#args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
+args <- list("Ivai", "estacao_64693000_conv_flu")
 ##args <- list("Piquiri", "estacao_64890000_conv_flu")
 ##args <- list("Tibagi", "estacao_64506000_conv_flu")
 ##args <- list("Medio_Iguacu", "estacao_65883051_conv_flu") 
 ##args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
-args <-list("Iguacu","estacao_25345435_tele_flu" )
+#args <-list("Iguacu","estacao_25345435_tele_flu" )
 cod_bacia<-args[[1]]
 
 #%%  Ajeitando df_plu
 bacia <- st_read(paste0("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/", cod_bacia,"/whitebox_output/",args[2],"/delimitada.shp"))
 bacia<- st_make_valid(bacia)
 pasta_saida <- file.path(paste0("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/", cod_bacia))
-
+estacao_id <- args[[2]]
 #%% 3. CONSTRUÇÃO DOS POLÍGONOS DAS CÉLULAS E RECORTE NA BACIA
 coords_geo <- st_coordinates(sf_grid_coords)
 res_lon <- min(diff(sort(unique(coords_geo[, "X"]))))
@@ -135,7 +135,7 @@ legend("topright",
 dev.off()
 
 # 5.2 Gráfico da série temporal
-p_serie <- ggplot(df_grace_bacia, aes(x = data, y = twsa_grace_mm)) +
+p_serie <- ggplot(df_grace_bacia, aes(x = data, y = grace)) +
   geom_line(color = "#2b5c8f", linewidth = 0.8) +
   geom_point(color = "#2b5c8f", size = 1.2, alpha = 0.6) +
   geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
@@ -165,4 +165,16 @@ if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 
 # Salva o arquivo no destino
 save(df_grace_bacia, file = file.path(dir_dados, "df_grace_bacia.bin"))
-#%% 
+
+#%% plot junto 
+if (exists("pontos_na_bacia") && exists("intersecao_grade")) {
+  gerar_mapa_grades_plu_grace(
+    bacia               = bacia,
+    sf_grid_interpolado = sf_grid_interpolado,
+    pontos_na_bacia     = pontos_na_bacia,
+    grid_poligonos_utm  = grid_poligonos_utm,
+    intersecao_grade    = intersecao_grade,
+    cod_bacia           = cod_bacia,
+    pasta_saida         = pasta_saida
+  )
+}

@@ -27,13 +27,12 @@ load("/mnt/externo/mestrado_note/evapotranspiration_basin/data/precipitacao_vaza
 #commandArgs(trailingOnly = TRUE)
 #é a estação flu exutoria
 
-#args <- list("Alto_Iguacu","shape" ) 
+#args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
 #args <- list("Ivai", "estacao_64693000_conv_flu")
 #args <- list("Piquiri", "estacao_64890000_conv_flu")
 #args <- list("Tibagi", "estacao_64506000_conv_flu")
-#args <- list("Medio_Iguacu", "shape") 
-#args <- list("Baixo_Iguacu", "shape") 
-#args <-list("Iguacu","estacao_25345435_tele_flu" )
+#args <- list("Medio_Iguacu", "estacao_65883051_conv_flu" )
+args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
 cod_bacia<-args[[1]]
 
 #%% --------------------- Ajeitando df_plu
@@ -89,8 +88,18 @@ if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 # Salva o arquivo no destino
 save(df_plu_bacia, file = paste0(dir_dados,"/df_plu_bacia.bin"))
 
-
-
+#%% plot junto 
+if (exists("pontos_na_bacia") && exists("intersecao_grade")) {
+  gerar_mapa_grades_plu_grace(
+    bacia               = bacia,
+    sf_grid_interpolado = sf_grid_interpolado,
+    pontos_na_bacia     = pontos_na_bacia,
+    grid_poligonos_utm  = grid_poligonos_utm,
+    intersecao_grade    = intersecao_grade,
+    cod_bacia           = cod_bacia,
+    pasta_saida         = pasta_saida
+  )
+}
 
 
 

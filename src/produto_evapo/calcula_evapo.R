@@ -25,7 +25,7 @@ source("funcoes_balanco.R")
 #args <- list("Piquiri", "estacao_64890000_conv_flu")
 #args <- list("Tibagi", "estacao_64506000_conv_flu")
 #args <- list("Iguacu", "estacao_25345435_tele_flu") 
-
+args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
 cod_bacia <- args[[1]]
 
 
@@ -161,6 +161,77 @@ g_anual <- gerar_grafico_balanco(
   dados = df_balanco_anual, col_data = "Data_Ano", col_ds = "grace",
   escala = "anual", pasta_saida = pasta_saida, nome_arquivo = "balanco_anual.png"
 )
+
+#%% ################################## PRODUTO SAZONAL (df_balanco_sazonal)
+
+df_balanco_sazonal <- df_balanco_diario %>%
+  filter(!is.na(exult)) %>%
+  mutate(
+    mes = month(Data),
+    dia = day(Data),
+    
+    # 1. Classificação pelas datas astronômicas (Hemisfério Sul)
+    # (Se quiser usar 21/nov a 20/fev, ajuste os números abaixo)
+    Estacao = case_when(
+      (mes == 12 & dia >= 21) | mes %in% c(1, 2) | (mes == 3 & dia <= 20) ~ "Verão",
+      (mes == 3  & dia >= 21) | mes %in% c(4, 5) | (mes == 6 & dia <= 20) ~ "Outono",
+      (mes == 6  & dia >= 21) | mes %in% c(7, 8) | (mes == 9 & dia <= 22) ~ "Inverno",
+      TRUE                                                                ~ "Primavera"
+    ),
+    Estacao = factor(Estacao, levels = c("Verão", "Outono", "Inverno", "Primavera")),
+    
+    # 2. Ano hidrológico da estação (dezembro >= 21 pertence ao Verão do ano seguinte)
+    Ano_Sazonal = if_else(mes == 12 & dia >= 21, year(Data) + 1L, year(Data)),
+    
+    # 3. Data representativa da estação (para plotar no eixo X contínuo)
+    Data_Estacao = case_when(
+      Estacao == "Verão"     ~ make_date(Ano_Sazonal, 1, 1),
+      Estacao == "Outono"    ~ make_date(Ano_Sazonal, 4, 1),
+      Estacao == "Inverno"   ~ make_date(Ano_Sazonal, 7, 1),
+      Estacao == "Primavera" ~ make_date(Ano_Sazonal, 10, 1)
+    )
+  ) %>%
+  # 4. Agrupa por Ano_Sazonal + Estacao e mantém apenas estações completas (~90 a 92 dias)
+  group_by(Ano_Sazonal, Estacao, Data_Estacao) %>%
+  filter(n() >= 88) %>%
+  
+  # 5. Acumula os totais sazonais (mm/estação)
+  summarise(
+    plu_med = sum(plu_med, na.rm = TRUE),
+    exult   = sum(exult, na.rm = TRUE),
+    grace   = sum(grace, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(Data_Estacao) %>%
+  mutate(
+    evapo = plu_med - exult - grace
+  )
+
+# Correção de evapotranspiração negativa (opcional, igual ao mensal)
+df_balanco_sazonal <- corrigir_evapo_negativa(df_balanco_sazonal, col_evapo = "evapo")
+
+# Série Temporal Sazonal (usando escala = "intervalo" ou "mensal" na sua função existente)
+g_sazonal <- gerar_grafico_balanco(
+  dados        = df_balanco_sazonal,
+  col_data     = "Data_Estacao",
+  col_ds       = "grace",
+  escala       = "intervalo",
+  rotulo_eixo_x = "Ano / Estação",
+  pasta_saida  = pasta_saida,
+  nome_arquivo = "balanco_sazonal.png"
+)
+
+#%% ################################## PRODUTO boxplot climatologia sazonal
+
+# 1. Climatologia Sazonal (Boxplot)
+g_clima_sazonal <- gerar_boxplot_climatologia_sazonal(
+  dados        = df_balanco_sazonal,
+  col_estacao  = "Estacao",
+  col_ds       = "grace",
+  pasta_saida  = pasta_saida,
+  nome_arquivo = "climatologia_sazonal_boxplots.png"
+)
+
 #%%  ################################# PRODUTO Media intervalo grace #grace_interv
 
   # 1. Calcula a variação REAL (grace_dif) e a quantidade de meses no intervalo original
@@ -236,6 +307,9 @@ if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 save(df_balanco_mensal, file = file.path(dir_dados, "df_balanco_mensal.bin"))
 save(df_balanco_anual, file = file.path(dir_dados, "df_balanco_anual.bin"))
 save(df_grace_interv, file = file.path(dir_dados, "df_grace_interv.bin"))
+save(df_balanco_sazonal, file = file.path(dir_dados, "df_balanco_sazonal.bin"))
+
 #%% #### 
+
 
 
