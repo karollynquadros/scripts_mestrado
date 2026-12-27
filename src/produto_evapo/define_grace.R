@@ -18,21 +18,31 @@ library(zoo)
 source("funcoes_balanco.R")
 
 #%% --------------------- Importar arquivos espaciais
-load("/mnt/externo/mestrado_note/evapotranspiration_basin/data/grace/2026_recortado.bin")
+load("/mnt/externo/mestrado_note/evapotranspiration_basin/results/grace_downscaled/2026_recortado.bin")
+load("/mnt/externo/mestrado_note/evapotranspiration_basin/results/grace_downscaled/2026_incerteza_recortado.bin")
 #transformar em sf
 sf_grid_coords <- st_as_sf(df_grid_coords, coords = c("lon", "lat"), crs = 4326)
 
 # %% # definindo a bacia
 
 #args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
-args <- list("Ivai", "estacao_64693000_conv_flu")
-##args <- list("Piquiri", "estacao_64890000_conv_flu")
+#args <- list("Ivai", "estacao_64693000_conv_flu")
+##args <- list("Piquiri", "estacao_64830000_conv_flu")
 ##args <- list("Tibagi", "estacao_64506000_conv_flu")
-##args <- list("Medio_Iguacu", "estacao_65883051_conv_flu") 
-##args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
-#args <-list("Iguacu","estacao_25345435_tele_flu" )
-cod_bacia<-args[[1]]
+#args <- list("Medio_Iguacu", "estacao_65883051_conv_flu") 
+#args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
+#cod_bacia<-args[[1]]
 
+if (!exists("modo_orquestrado")) {
+  args_cli <- commandArgs(trailingOnly = TRUE)
+  if (length(args_cli) >= 2) {
+    args <- list(args_cli[1], args_cli[2])
+  } else {
+    args <- list("Piquiri", "estacao_64830000_conv_flu") 
+  }
+}
+
+cod_bacia <- args[[1]]
 #%%  Ajeitando df_plu
 bacia <- st_read(paste0("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo/", cod_bacia,"/whitebox_output/",args[2],"/delimitada.shp"))
 bacia<- st_make_valid(bacia)
@@ -167,7 +177,15 @@ if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 save(df_grace_bacia, file = file.path(dir_dados, "df_grace_bacia.bin"))
 
 #%% plot junto 
-if (exists("pontos_na_bacia") && exists("intersecao_grade")) {
+objs_necessarios <- c(
+  "bacia",
+  "sf_grid_interpolado",
+  "pontos_na_bacia",
+  "grid_poligonos_utm",
+  "intersecao_grade"
+)
+
+if (all(sapply(objs_necessarios, exists))) {
   gerar_mapa_grades_plu_grace(
     bacia               = bacia,
     sf_grid_interpolado = sf_grid_interpolado,
@@ -178,3 +196,21 @@ if (exists("pontos_na_bacia") && exists("intersecao_grade")) {
     pasta_saida         = pasta_saida
   )
 }
+
+#%% #%% --------------------- Extração da Incerteza do GRACE para a Bacia
+matriz_inc_grace <- as.matrix(df_inc_historico[, celulas_alvo])
+
+inc_twsa_bacia_cm <- apply(matriz_inc_grace, 1, function(valores_mes) {
+  validos <- !is.na(valores_mes)
+  if (!any(validos)) return(NA_real_)
+  weighted.mean(valores_mes[validos], w = pesos_area[validos])
+})
+
+# Salva na mesma estrutura de datas do df_grace_bacia, já convertido de cm para mm (* 10)
+df_grace_inc_bacia <- data.frame(
+  data        = as.Date(df_inc_historico$data),
+  incerteza_S = inc_twsa_bacia_cm * 10
+)
+
+save(df_grace_inc_bacia, file = file.path(dir_dados, "df_grace_inc_bacia.bin"))
+

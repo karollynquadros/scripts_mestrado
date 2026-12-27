@@ -25,10 +25,20 @@ source("funcoes_balanco.R")
 #args <- list("Piquiri", "estacao_64890000_conv_flu")
 #args <- list("Tibagi", "estacao_64506000_conv_flu")
 #args <- list("Iguacu", "estacao_25345435_tele_flu") 
-args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
+#args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
+#args <- list("Baixo_Iguacu", "estacao_25345435_tele_flu") 
+#args <- list("Medio_Iguacu", "estacao_65883051_conv_flu" )
+#cod_bacia <- args[[1]]
+if (!exists("modo_orquestrado")) {
+  args_cli <- commandArgs(trailingOnly = TRUE)
+  if (length(args_cli) >= 2) {
+    args <- list(args_cli[1], args_cli[2])
+  } else {
+    args <- list("Alto_Iguacu","estacao_26025035_tele_flu" ) 
+  }
+}
+
 cod_bacia <- args[[1]]
-
-
 diretorio_bacia <- file.path("/mnt/externo/mestrado_note/evapotranspiration_basin/results/produto_evapo",cod_bacia,"df_data")
 arquivos_bin <- list.files(path = diretorio_bacia,pattern = "\\.bin$",full.names = TRUE)
 lapply(arquivos_bin, load, envir = .GlobalEnv)
@@ -68,55 +78,109 @@ df_grace_diario <- df_grace_bacia %>%
   unnest(cols = c(dias)) %>%
   rename(Data = dias)
 
+#%% #%% --------------------- Cálculo da Incerteza Mensal de Delta S (incerteza_dS)
+
+df_grace_inc_bacia <- df_grace_inc_bacia %>%
+  arrange(data) %>%
+  mutate(id_obs = row_number())
+
+# Espelha exatamente o intervalo [Data_atual, proxima_Data - 1] do seu df_grace_diario
+df_grace_inc_diario <- df_grace_inc_bacia %>%
+  mutate(
+    proxima_data = lead(data),
+    id_obs_prox  = lead(id_obs)
+  ) %>%
+  filter(!is.na(proxima_data)) %>%
+  mutate(
+    dias      = map2(data, proxima_data - 1, ~ seq(.x, .y, by = "1 day")),
+    n_dias    = map_int(dias, length),
+    peso_k    = -1 / n_dias,
+    peso_prox =  1 / n_dias
+  ) %>%
+  select(dias, id_obs, id_obs_prox, peso_k, peso_prox) %>%
+  unnest(cols = c(dias)) %>%
+  rename(Data = dias)
+
+# Agrupa os pesos líquidos de cada aquisição k dentro de cada mês civil
+pesos_por_mes <- bind_rows(
+  df_grace_inc_diario %>%
+    mutate(AnoMes = floor_date(Data, "month")) %>%
+    select(AnoMes, id_obs = id_obs, peso = peso_k),
+  df_grace_inc_diario %>%
+    mutate(AnoMes = floor_date(Data, "month")) %>%
+    select(AnoMes, id_obs = id_obs_prox, peso = peso_prox)
+) %>%
+  group_by(AnoMes, id_obs) %>%
+  summarise(coef_total = sum(peso), .groups = "drop")
+
+# Calcula incerteza_dS (mm/mês) pronta para juntar com incerteza_plu e incerteza_flu
+df_incerteza_grace_mensal <- pesos_por_mes %>%
+  left_join(df_grace_inc_bacia %>% select(id_obs, incerteza_S), by = "id_obs") %>%
+  group_by(AnoMes) %>%
+  summarise(
+    incerteza_dS = sqrt(sum((coef_total * incerteza_S)^2, na.rm = TRUE)),
+    .groups      = "drop"
+  )
 #%%   ################################## df_balanco_diario
 
 # 1. Unir os três data frames pelas datas em comum
 df_balanco_diario <- df_flu_bacia %>%
   inner_join(df_plu_bacia, by = "Data") %>%
   inner_join(df_grace_diario, by = "Data") %>%
-  mutate(evapo = plu_med - exult - grace)
+  mutate(evapo = plu_med - exut - grace)
 
 # Remove todos os dias em que a vazão é NA 
 df_balanco_diario <- df_balanco_diario %>%
-  filter(!is.na(exult))
+  filter(!is.na(exut))
 
-# 1. Diário (apenas passa a coluna de data diferente)
-g_diario <- gerar_grafico_balanco(
-  dados = df_balanco_diario,col_data= "Data", escala = "diario",
-  pasta_saida  = pasta_saida,nome_arquivo = "balanco_hidrico_diario.png")
+#%% plot grafico diario hietograma  
+g_diario_pq <- gerar_grafico_chuva_vazao_diario(
+  dados        = df_balanco_diario,
+  pasta_saida  = pasta_saida,
+  nome_arquivo = "chuva_vazao_diario.png"
+)
 
 #%%  ################################## PRODUTO MENSAL (df_balanco_mensal)
 
 df_balanco_mensal <- df_balanco_diario %>%
-#mutate(Data_Mes = Data)
-  # 1. Agrupa pela primeira data de cada mês (ex: 2002-04-01)
   mutate(Data_Mes = floor_date(Data, unit = "month")) %>%
-  # 2. Acumula (soma) os valores diários de cada mês
   group_by(Data_Mes) %>%
   summarise(
-    plu_med        = sum(plu_med, na.rm = TRUE),
-    exult          = sum(exult, na.rm = TRUE),
-    grace = sum(grace, na.rm = TRUE),
-    .groups = "drop"
+    dias_validos = n(),
+    plu_med      = sum(plu_med, na.rm = TRUE),
+    exut        = sum(exut, na.rm = TRUE),
+    grace        = sum(grace, na.rm = TRUE),
+    .groups      = "drop"
   ) %>%
-  # 3. Calcula a evapotranspiração mensal sobre os totais do mês
+  filter(dias_validos == days_in_month(Data_Mes)) %>%
+  mutate(evapo = plu_med - exut - grace) %>%
+  left_join(df_plu_mensal_bacia %>% select(Data_Mes = AnoMes, incerteza_plu), by = "Data_Mes") %>%
+  left_join(df_incerteza_flu_mensal, by = "Data_Mes") %>%
+  left_join(df_incerteza_grace_mensal %>% select(Data_Mes = AnoMes, incerteza_dS), by = "Data_Mes") %>%
   mutate(
-    evapo = plu_med - exult - grace
-  )
+    incerteza_evapo = sqrt(incerteza_plu^2 + incerteza_flu^2 + incerteza_dS^2),
+    evapo_min       = evapo - incerteza_evapo,
+    evapo_max       = evapo + incerteza_evapo
+  ) %>%
+  select(-dias_validos)
 
 g_mensal <- gerar_grafico_balanco(
-  dados = df_balanco_mensal, col_data = "Data_Mes", col_ds = "grace",
-  escala = "mensal", pasta_saida = pasta_saida, nome_arquivo = "balanco_mensal_sem_correcao.png"
+  dados        = df_balanco_mensal,
+  col_data     = "Data_Mes",
+  col_ds       = "grace",
+  escala       = "mensal",
+  pasta_saida  = pasta_saida,
+  nome_arquivo = "balanco_mensal_sem_correcao.png"
 )
 
 #%%  ################################## PRODUTO MENSAL Correção dos negativos
 
-df_balanco_mensal <- corrigir_evapo_negativa(df_balanco_mensal, col_evapo = "evapo")
+#df_balanco_mensal <- corrigir_evapo_negativa(df_balanco_mensal, col_evapo = "evapo")
 
-g_mensal_corrigido <- gerar_grafico_balanco(
-  dados = df_balanco_mensal, col_data = "Data_Mes", col_ds = "grace",
-  escala = "mensal", pasta_saida = pasta_saida, nome_arquivo = "balanco_mensal.png"
-)
+#g_mensal_corrigido <- gerar_grafico_balanco(
+#  dados = df_balanco_mensal, col_data = "Data_Mes", col_ds = "grace",
+#  escala = "mensal", pasta_saida = pasta_saida, nome_arquivo = "balanco_mensal.png")
+
 
 #%% ################################## PRODUTO boxplot climatologia mensal
   
@@ -124,36 +188,28 @@ g_mensal_corrigido <- gerar_grafico_balanco(
 df_climatologia <- df_balanco_mensal %>%
     mutate( mes = month(Data_Mes, label = TRUE, abbr = TRUE))
   
-# 3. Climatologia (Boxplot)
 g_clima <- gerar_boxplot_climatologia(
   dados = df_balanco_mensal, col_data = "Data_Mes", col_ds = "grace",
   pasta_saida = pasta_saida, nome_arquivo = "climatologia_mensal_boxplots.png"
 )
 
-
 #%%  ################################## PRODUTO ANUAL --- #df_balanco_anual
-
-df_balanco_anual <- df_balanco_diario %>%
-  # 1. Filtra dias válidos (onde exult não é NA)
-  filter(!is.na(exult)) %>%
-  
-  # 2. Cria a coluna do ano
-  mutate(Data_Ano = year(Data)) %>%
-  
-  # 3. Agrupa por ano e verifica a contagem de dias
+df_balanco_anual <- df_balanco_mensal %>%
+  mutate(Data_Ano = floor_date(Data_Mes, unit = "year")) %>%
   group_by(Data_Ano) %>%
-  filter(n() >= 365) %>% # Mantém apenas anos com 365 ou 366 dias (anos completos)
-  
-  # 4. Acumula os totais anuais
+  # Mantém apenas anos completos (12 meses civis válidos)
+  filter(n() == 12) %>%
   summarise(
-    plu_med        = sum(plu_med, na.rm = TRUE),
-    exult          = sum(exult, na.rm = TRUE),
-    grace = sum(grace, na.rm = TRUE),
-    .groups = "drop"
-  ) %>%
-  # 5. Calcula a evapotranspiração anual
-  mutate(
-    evapo = plu_med - exult - grace
+    plu_med         = sum(plu_med, na.rm = TRUE),
+    exut           = sum(exut, na.rm = TRUE),
+    grace           = sum(grace, na.rm = TRUE),
+    evapo           = sum(evapo, na.rm = TRUE),
+    # Propagação em quadratura dos erros mensais para o ano
+    incerteza_plu   = sqrt(sum(incerteza_plu^2, na.rm = TRUE)),
+    incerteza_flu   = sqrt(sum(incerteza_flu^2, na.rm = TRUE)),
+    incerteza_dS    = sqrt(sum(incerteza_dS^2, na.rm = TRUE)),
+    incerteza_evapo = sqrt(incerteza_plu^2 + incerteza_flu^2 + incerteza_dS^2),
+    .groups         = "drop"
   )
 
 # 2. Série Temporal Anual
@@ -161,66 +217,50 @@ g_anual <- gerar_grafico_balanco(
   dados = df_balanco_anual, col_data = "Data_Ano", col_ds = "grace",
   escala = "anual", pasta_saida = pasta_saida, nome_arquivo = "balanco_anual.png"
 )
-
 #%% ################################## PRODUTO SAZONAL (df_balanco_sazonal)
-
-df_balanco_sazonal <- df_balanco_diario %>%
-  filter(!is.na(exult)) %>%
+df_balanco_sazonal <- df_balanco_mensal %>%
   mutate(
-    mes = month(Data),
-    dia = day(Data),
-    
-    # 1. Classificação pelas datas astronômicas (Hemisfério Sul)
-    # (Se quiser usar 21/nov a 20/fev, ajuste os números abaixo)
+    mes = month(Data_Mes),
     Estacao = case_when(
-      (mes == 12 & dia >= 21) | mes %in% c(1, 2) | (mes == 3 & dia <= 20) ~ "Verão",
-      (mes == 3  & dia >= 21) | mes %in% c(4, 5) | (mes == 6 & dia <= 20) ~ "Outono",
-      (mes == 6  & dia >= 21) | mes %in% c(7, 8) | (mes == 9 & dia <= 22) ~ "Inverno",
-      TRUE                                                                ~ "Primavera"
+      mes %in% c(12, 1, 2)  ~ "Verão (DJF)",
+      mes %in% c(3, 4, 5)   ~ "Outono (MAM)",
+      mes %in% c(6, 7, 8)   ~ "Inverno (JJA)",
+      mes %in% c(9, 10, 11) ~ "Primavera (SON)"
     ),
-    Estacao = factor(Estacao, levels = c("Verão", "Outono", "Inverno", "Primavera")),
-    
-    # 2. Ano hidrológico da estação (dezembro >= 21 pertence ao Verão do ano seguinte)
-    Ano_Sazonal = if_else(mes == 12 & dia >= 21, year(Data) + 1L, year(Data)),
-    
-    # 3. Data representativa da estação (para plotar no eixo X contínuo)
+    Estacao     = factor(Estacao, levels = c("Verão (DJF)", "Outono (MAM)", "Inverno (JJA)", "Primavera (SON)")),
+    Ano_Sazonal = if_else(mes == 12, year(Data_Mes) + 1L, year(Data_Mes)),
     Data_Estacao = case_when(
-      Estacao == "Verão"     ~ make_date(Ano_Sazonal, 1, 1),
-      Estacao == "Outono"    ~ make_date(Ano_Sazonal, 4, 1),
-      Estacao == "Inverno"   ~ make_date(Ano_Sazonal, 7, 1),
-      Estacao == "Primavera" ~ make_date(Ano_Sazonal, 10, 1)
+      mes %in% c(12, 1, 2)  ~ make_date(Ano_Sazonal, 1, 1),
+      mes %in% c(3, 4, 5)   ~ make_date(Ano_Sazonal, 4, 1),
+      mes %in% c(6, 7, 8)   ~ make_date(Ano_Sazonal, 7, 1),
+      mes %in% c(9, 10, 11) ~ make_date(Ano_Sazonal, 10, 1)
     )
   ) %>%
-  # 4. Agrupa por Ano_Sazonal + Estacao e mantém apenas estações completas (~90 a 92 dias)
   group_by(Ano_Sazonal, Estacao, Data_Estacao) %>%
-  filter(n() >= 88) %>%
-  
-  # 5. Acumula os totais sazonais (mm/estação)
+  filter(n() == 3) %>%
   summarise(
-    plu_med = sum(plu_med, na.rm = TRUE),
-    exult   = sum(exult, na.rm = TRUE),
-    grace   = sum(grace, na.rm = TRUE),
-    .groups = "drop"
+    plu_med         = sum(plu_med),
+    exut           = sum(exut),
+    grace           = sum(grace),
+    evapo           = sum(evapo),
+    incerteza_plu   = sqrt(sum(incerteza_plu^2)),
+    incerteza_flu   = sqrt(sum(incerteza_flu^2)),
+    incerteza_dS    = sqrt(sum(incerteza_dS^2)),
+    incerteza_evapo = sqrt(incerteza_plu^2 + incerteza_flu^2 + incerteza_dS^2),
+    .groups         = "drop"
   ) %>%
-  arrange(Data_Estacao) %>%
-  mutate(
-    evapo = plu_med - exult - grace
-  )
+  arrange(Data_Estacao)
 
-# Correção de evapotranspiração negativa (opcional, igual ao mensal)
-df_balanco_sazonal <- corrigir_evapo_negativa(df_balanco_sazonal, col_evapo = "evapo")
-
-# Série Temporal Sazonal (usando escala = "intervalo" ou "mensal" na sua função existente)
 g_sazonal <- gerar_grafico_balanco(
-  dados        = df_balanco_sazonal,
-  col_data     = "Data_Estacao",
-  col_ds       = "grace",
-  escala       = "intervalo",
+  dados         = df_balanco_sazonal,
+  col_data      = "Data_Estacao",
+  col_ds        = "grace",
+  col_grupo     = "Estacao",
+  escala        = "intervalo",
   rotulo_eixo_x = "Ano / Estação",
-  pasta_saida  = pasta_saida,
-  nome_arquivo = "balanco_sazonal.png"
+  pasta_saida   = pasta_saida,
+  nome_arquivo  = "balanco_sazonal.png"
 )
-
 #%% ################################## PRODUTO boxplot climatologia sazonal
 
 # 1. Climatologia Sazonal (Boxplot)
@@ -263,8 +303,8 @@ g_clima_sazonal <- gerar_boxplot_climatologia_sazonal(
       plu_sum = if (all(is.na(df_plu_bacia$plu_med[df_plu_bacia$Data >= t1 & df_plu_bacia$Data < t2]))) NA_real_ 
       else sum(df_plu_bacia$plu_med[df_plu_bacia$Data >= t1 & df_plu_bacia$Data < t2], na.rm = TRUE),
       
-      flu_sum = if (all(is.na(df_flu_bacia$exult[df_flu_bacia$Data >= t1 & df_flu_bacia$Data < t2]))) NA_real_ 
-      else sum(df_flu_bacia$exult[df_flu_bacia$Data >= t1 & df_flu_bacia$Data < t2], na.rm = TRUE),
+      flu_sum = if (all(is.na(df_flu_bacia$exut[df_flu_bacia$Data >= t1 & df_flu_bacia$Data < t2]))) NA_real_ 
+      else sum(df_flu_bacia$exut[df_flu_bacia$Data >= t1 & df_flu_bacia$Data < t2], na.rm = TRUE),
       
       evapo_sum = plu_sum - flu_sum - grace_dif
     ) %>%
@@ -285,18 +325,7 @@ df_grace_interv <- corrigir_evapo_negativa(df_grace_interv, col_evapo = "evapo_s
     filter(t1 >= data_min & t1 <= data_max)  
 
 
-grafico_interv <- gerar_grafico_balanco(
-  dados         = df_grace_interv,
-  col_data      = "t1",
-  col_p         = "plu_sum",
-  col_q         = "flu_sum",
-  col_ds        = "grace_dif",
-  col_e         = "evapo_sum",
-  escala        = "intervalo",
-  rotulo_eixo_x = "Data de Início do Intervalo (t1)",
-  pasta_saida   = pasta_saida,
-  nome_arquivo  = "balanco_hidrico_grace_intervalos.png"
-)
+#grafico_interv <- gerar_grafico_balanco( dados         = df_grace_interv,col_data      = "t1",col_p         = "plu_sum",  col_q         = "flu_sum",  col_ds        = "grace_dif",  col_e         = "evapo_sum",  escala        = "intervalo",  rotulo_eixo_x = "Data de Início do Intervalo (t1)",  pasta_saida   = pasta_saida,  nome_arquivo  = "balanco_hidrico_grace_intervalos.png")
 
 
 #%%  ################################## Ajeitando pra salvar
@@ -306,10 +335,11 @@ if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
 # Salva o arquivo no destino
 save(df_balanco_mensal, file = file.path(dir_dados, "df_balanco_mensal.bin"))
 save(df_balanco_anual, file = file.path(dir_dados, "df_balanco_anual.bin"))
-save(df_grace_interv, file = file.path(dir_dados, "df_grace_interv.bin"))
+#save(df_grace_interv, file = file.path(dir_dados, "df_grace_interv.bin"))
 save(df_balanco_sazonal, file = file.path(dir_dados, "df_balanco_sazonal.bin"))
 
 #%% #### 
+
 
 
 

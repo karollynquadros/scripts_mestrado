@@ -244,10 +244,10 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
   }
   area_alvo <- area_alvo[1]
   
-  # Padroniza o nome da coluna de vazão do alvo para 'exult'
-  if (!"exult" %in% names(df_alvo)) {
+  # Padroniza o nome da coluna de vazão do alvo para 'exut'
+  if (!"exut" %in% names(df_alvo)) {
     col_vazao <- setdiff(names(df_alvo), "Data")[1]
-    df_alvo <- df_alvo %>% rename(exult = all_of(col_vazao))
+    df_alvo <- df_alvo %>% rename(exut = all_of(col_vazao))
   }
   
   # left_join garante que todas as datas originais da série alvo sejam preservadas
@@ -279,7 +279,7 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
     
   } else if (metodo_peso == "r2") {
     pesos <- sapply(colunas_aux, function(col) {
-      r <- suppressWarnings(cor(df_completo$exult, df_completo[[col]], use = "complete.obs"))
+      r <- suppressWarnings(cor(df_completo$exut, df_completo[[col]], use = "complete.obs"))
       if (is.na(r) || r <= 0) return(0)
       return(r^2)
     })
@@ -301,7 +301,7 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
   
   # Converte de volta para vazão bruta (m³/s)
   vazao_estimada   <- q_esp_estimada * area_alvo
-  vazao_preenchida <- if_else(is.na(df_completo$exult), vazao_estimada, df_completo$exult)
+  vazao_preenchida <- if_else(is.na(df_completo$exut), vazao_estimada, df_completo$exut)
   
   # 4. Fallback: interpolação linear caso todas as auxiliares falhem simultaneamente
   vazao_completa <- vazao_preenchida
@@ -313,7 +313,7 @@ preencher_falhas_regressao_generica <- function(df_alvo, df_auxiliares, df_areas
   
   return(data.frame(
     Data       = df_completo$Data,
-    original   = df_completo$exult,
+    original   = df_completo$exut,
     preenchido = vazao_preenchida,
     completo   = vazao_completa
   ))
@@ -622,8 +622,8 @@ par(mar = c(3.5, 3.8, 1.0, 1.0))
   
   grafico_flu <- grafico_flu +
     labs(
-      title    = paste0("Série de Vazão Específica - ", nome_bacia, " (Estação ", estacao_exutoria, ")"),
-      subtitle = paste0("Área de Drenagem: ", round(area_exut_km2, 2), " km²"),
+      #title    = paste0("Série de Vazão Específica - ", nome_bacia, " (Estação ", estacao_exutoria, ")"),
+      #subtitle = paste0("Área de Drenagem: ", round(area_exut_km2, 2), " km²"),
       x        = "Ano",
       y        = "Escoamento (mm/dia)"
     ) +
@@ -632,7 +632,7 @@ par(mar = c(3.5, 3.8, 1.0, 1.0))
     theme(
       legend.position  = "top",
       panel.grid.minor = element_blank(),
-      plot.title       = element_text(face = "bold", size = 14)
+      #plot.title       = element_text(face = "bold", size = 14)
     )
   
   ggsave(
@@ -688,20 +688,27 @@ corrigir_evapo_negativa <- function(df, col_evapo = "evapo") {
 
 
 # ==============================================================================
-# 7. GRÁFICO DO BALANÇO HÍDRICO (BARRAS)
+# 7. GRÁFICO DO BALANÇO HÍDRICO (LINHA + FAIXA DE INCERTEZA + TRILHO + LEGENDA ÚNICA)
 # ==============================================================================
 gerar_grafico_balanco <- function(dados,
                                   col_data,
                                   col_p = "plu_med",
-                                  col_q = "exult",
+                                  col_q = "exut",
                                   col_ds = "grace",
                                   col_e = "evapo",
+                                  col_inc_p = "incerteza_plu",
+                                  col_inc_q = "incerteza_flu",
+                                  col_inc_ds = "incerteza_dS",
+                                  col_inc_e = "incerteza_evapo",
+                                  col_grupo = NULL,
                                   escala = c("diario", "mensal", "anual", "intervalo"),
+                                  tipo = c("linha", "barra"),
                                   rotulo_eixo_x = "Data",
                                   pasta_saida = NULL,
                                   nome_arquivo = NULL) {
   
   escala <- match.arg(escala)
+  tipo   <- match.arg(tipo)
   
   unidade <- switch(escala,
     "diario"    = "mm/dia",
@@ -710,52 +717,139 @@ gerar_grafico_balanco <- function(dados,
     "intervalo" = "mm/intervalo"
   )
   
-  criar_subgrafico <- function(var_y, cor, rotulo_y, eixo_x_visivel = FALSE) {
+  # 1. Constrói faixas verticais alternadas por ano
+  datas_vec <- as.Date(dados[[col_data]])
+  ano_min   <- year(min(datas_vec, na.rm = TRUE))
+  ano_max   <- year(max(datas_vec, na.rm = TRUE))
+  anos_seq  <- seq(ano_min, ano_max)
+  
+  faixas_anos <- data.frame(
+    xmin = make_date(anos_seq, 1, 1),
+    xmax = make_date(anos_seq + 1L, 1, 1),
+    par  = anos_seq %% 2 == 0
+  ) %>%
+    filter(par)
+  
+  limites_x <- c(min(datas_vec, na.rm = TRUE), max(datas_vec, na.rm = TRUE))
+  quebras_x <- seq(make_date(ano_min, 1, 1), make_date(ano_max + 1L, 1, 1), by = "1 year")
+  
+  tem_grupo <- !is.null(col_grupo) && (col_grupo %in% names(dados))
+  
+  criar_subgrafico <- function(var_y, var_inc, cor, rotulo_y, eixo_x_visivel = FALSE, mostrar_legenda = FALSE) {
+    tem_inc <- !is.null(var_inc) && (var_inc %in% names(dados))
+    
     p <- ggplot(dados, aes(x = .data[[col_data]], y = .data[[var_y]])) +
-      geom_col(fill = cor) +
+      geom_rect(
+        data        = faixas_anos,
+        aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+        inherit.aes = FALSE,
+        fill        = "gray92",
+        alpha       = 0.55
+      )
+    
+    if (tipo == "linha") {
+      if (tem_inc) {
+        p <- p +
+          geom_ribbon(
+            aes(
+              ymin = .data[[var_y]] - .data[[var_inc]],
+              ymax = .data[[var_y]] + .data[[var_inc]]
+            ),
+            fill  = cor,
+            alpha = 0.28
+          )
+      }
+      
+      p <- p + geom_line(color = cor, linewidth = 0.65)
+      
+      if (tem_grupo) {
+        p <- p +
+          geom_point(
+            aes(shape = .data[[col_grupo]]),
+            color       = cor,
+            size        = 2.3,
+            show.legend = mostrar_legenda
+          ) +
+          scale_shape_manual(
+            name   = NULL,
+            values = c(16, 17, 15, 18) # Círculo, Triângulo, Quadrado, Losango
+          ) +
+          guides(
+            shape = guide_legend(
+              override.aes = list(color = "gray25", size = 2.7)
+            )
+          )
+      } else if (escala %in% c("anual", "intervalo")) {
+        p <- p + geom_point(color = cor, size = 1.6)
+      }
+      
+    } else {
+      if (tem_inc) {
+        p <- p +
+          geom_ribbon(
+            aes(
+              ymin = .data[[var_y]] - .data[[var_inc]],
+              ymax = .data[[var_y]] + .data[[var_inc]]
+            ),
+            fill  = cor,
+            alpha = 0.22
+          )
+      }
+      p <- p + geom_col(fill = cor, alpha = 0.75)
+    }
+    
+    if (var_y == col_ds || (var_y == col_e && escala != "anual")) {
+  p <- p + geom_hline(yintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.45)
+}
+    
+    p <- p +
+      scale_x_date(
+        limits      = limites_x,
+        breaks      = quebras_x,
+        date_labels = "%Y",
+        expand      = expansion(mult = c(0.015, 0.015))
+      ) +
       labs(y = rotulo_y, x = if (eixo_x_visivel) rotulo_eixo_x else NULL) +
-      theme_minimal()
+      theme_minimal() +
+      theme(
+        panel.grid.minor.x = element_blank(),
+        panel.grid.major.x = element_line(color = "gray85", linewidth = 0.3),
+        plot.margin        = margin(t = 3, r = 10, b = 3, l = 5),
+        legend.position    = "top",
+        legend.text        = element_text(size = 10, color = "gray20")
+      )
     
     if (!eixo_x_visivel) {
-      p <- p +
-        scale_x_date(date_labels = "%Y", date_breaks = "2 years") +
-        theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+      p <- p + theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
     } else {
-      p <- p +
-        scale_x_date(
-          date_labels = if (escala %in% c("anual", "diario")) "%Y" else "%m/%Y",
-          date_breaks = if (escala %in% c("anual", "diario")) "2 years" else "1 year"
-        ) +
-        theme(axis.text.x = element_text(angle = 45, hjust = 1))
+      p <- p + theme(axis.text.x = element_text(angle = 45, hjust = 1))
     }
+    
     return(p)
   }
   
-  p_plu   <- criar_subgrafico(col_p,  "#2980b9", paste0("P (", unidade, ")"))
-  p_flu   <- criar_subgrafico(col_q,  "#27ae60", paste0("Q (", unidade, ")"))
-  p_grace <- criar_subgrafico(col_ds, "#8e44ad", paste0("ΔS (", unidade, ")"))
-  p_evapo <- criar_subgrafico(col_e,  "#e67e22", paste0("E (", unidade, ")"), eixo_x_visivel = TRUE)
-  
+  p_plu   <- criar_subgrafico(col_p,  col_inc_p,  "#2980b9", paste0("P (", unidade, ")"),  mostrar_legenda = FALSE)
+  p_flu   <- criar_subgrafico(col_q,  col_inc_q,  "#27ae60", paste0("Q (", unidade, ")"),  mostrar_legenda = FALSE)
+  p_grace <- criar_subgrafico(col_ds, col_inc_ds, "#8e44ad", paste0("ΔS (", unidade, ")"), mostrar_legenda = FALSE)
+  p_evapo <- criar_subgrafico(col_e,  col_inc_e,  "#e67e22", paste0("ET (", unidade, ")"),  eixo_x_visivel = TRUE, mostrar_legenda = TRUE)
+
   titulo_escala <- switch(escala,
     "diario"    = "Diário",
     "mensal"    = "Mensal",
     "anual"     = "Anual",
-    "intervalo" = "por Intervalo de Amostragem do GRACE"
+    "intervalo" = "por Estação do Ano"
   )
   
   subtitulo_escala <- switch(escala,
     "diario"    = "Diariamente",
     "mensal"    = "Mensalmente",
     "anual"     = "Anualmente",
-    "intervalo" = "por Intervalo"
+    "intervalo" = "Sazonalmente"
   )
   
-  grafico_final <- p_plu / p_flu / p_grace / p_evapo +
-    plot_annotation(
-      title    = paste("Balanço Hídrico", titulo_escala, "da Bacia"),
-      subtitle = paste0("Componentes Acumulados ", subtitulo_escala, " (E = P - Q - ΔS)"),
-      theme    = theme(plot.title = element_text(face = "bold", size = 14))
-    )
+grafico_final <- (p_plu / p_flu / p_grace / p_evapo) +
+    plot_layout(axes = "collect_x", guides = "collect") &
+    theme(legend.position = "top")
   
   if (!is.null(pasta_saida) && !is.null(nome_arquivo)) {
     ggsave(
@@ -770,23 +864,54 @@ gerar_grafico_balanco <- function(dados,
   
   return(grafico_final)
 }
-
-
 # ==============================================================================
-# 8. BOXPLOT CLIMATOLOGIA MENSAL
+# 8. BOXPLOT CLIMATOLOGIA MENSAL (INCERTEZA TÍPICA CENTRADA NA MEDIANA)
 # ==============================================================================
 gerar_boxplot_climatologia <- function(dados,
                                        col_data = "Data_Mes",
-                                       col_ds = "h_bacia_mensal",
+                                       col_ds = "grace",
+                                       col_inc_p = "incerteza_plu",
+                                       col_inc_q = "incerteza_flu",
+                                       col_inc_ds = "incerteza_dS",
+                                       col_inc_e = "incerteza_evapo",
                                        pasta_saida = NULL,
                                        nome_arquivo = "climatologia_mensal_boxplots.png") {
   
   df_clim <- dados %>%
     mutate(mes = month(.data[[col_data]], label = TRUE, abbr = TRUE))
   
-  criar_boxplot <- function(var_y, cor, rotulo_y, eixo_x_visivel = FALSE) {
+  criar_boxplot <- function(var_y, var_inc, cor, rotulo_y, eixo_x_visivel = FALSE) {
+    tem_inc <- !is.null(var_inc) && (var_inc %in% names(df_clim))
+    
     p <- ggplot(df_clim, aes(x = mes, y = .data[[var_y]])) +
-      geom_boxplot(fill = cor, alpha = 0.7, outlier.size = 0.5) +
+      geom_boxplot(fill = cor, alpha = 0.65, outlier.size = 0.6, width = 0.55)
+    
+    # Sobrepõe a incerteza mensal mediana (± sigma_mediana) centrada na mediana do boxplot
+    if (tem_inc) {
+      resumo_mes <- df_clim %>%
+        group_by(mes) %>%
+        summarise(
+          mediana_val = median(.data[[var_y]], na.rm = TRUE),
+          mediana_inc = median(.data[[var_inc]], na.rm = TRUE),
+          .groups     = "drop"
+        )
+      
+      p <- p +
+        geom_errorbar(
+          data        = resumo_mes,
+          aes(x = mes, y = mediana_val, ymin = mediana_val - mediana_inc, ymax = mediana_val + mediana_inc),
+          inherit.aes = FALSE,
+          width       = 0.16,
+          linewidth   = 0.75,
+          color       = "gray15"
+        )
+    }
+    
+    if (var_y %in% c(col_ds, "evapo")) {
+      p <- p + geom_hline(yintercept = 0, linetype = "dashed", color = "gray45", linewidth = 0.4)
+    }
+    
+    p <- p +
       labs(y = rotulo_y, x = if (eixo_x_visivel) "Mês" else NULL) +
       theme_minimal()
     
@@ -796,19 +921,14 @@ gerar_boxplot_climatologia <- function(dados,
     return(p)
   }
   
-  b_plu   <- criar_boxplot("plu_med", "#2980b9", "P (mm/mês)")
-  b_flu   <- criar_boxplot("exult",   "#27ae60", "Q (mm/mês)")
-  b_grace <- criar_boxplot(col_ds,    "#8e44ad", "ΔS (mm/mês)")
-  b_evapo <- criar_boxplot("evapo",   "#e67e22", "E (mm/mês)", eixo_x_visivel = TRUE)
+  b_plu   <- criar_boxplot("plu_med", col_inc_p,  "#2980b9", "P (mm/mês)")
+  b_flu   <- criar_boxplot("exut",   col_inc_q,  "#27ae60", "Q (mm/mês)")
+  b_grace <- criar_boxplot(col_ds,    col_inc_ds, "#8e44ad", "ΔS (mm/mês)")
+  b_evapo <- criar_boxplot("evapo",   col_inc_e,  "#e67e22", "ET (mm/mês)", eixo_x_visivel = TRUE)
   
   climatologia <- (b_plu / b_flu / b_grace / b_evapo) +
-    plot_layout(axes = "collect") +
-    plot_annotation(
-      title    = "Climatologia Mensal dos Componentes do Balanço Hídrico",
-      subtitle = "Distribuição acumulada mensal (E = P - Q - ΔS)",
-      theme    = theme(plot.title = element_text(face = "bold", size = 14))
-    )
-  
+    plot_layout(axes = "collect") 
+
   if (!is.null(pasta_saida) && !is.null(nome_arquivo)) {
     ggsave(
       filename = file.path(pasta_saida, nome_arquivo),
@@ -834,7 +954,7 @@ gerar_mapa_grades_plu_grace <- function(bacia,
                                         cod_bacia,
                                         pasta_saida) {
   
-  f_mapa_duplo <- file.path(pasta_saida, paste0(cod_bacia, "_diagnostico_grades_plu_grace.png"))
+  f_mapa_duplo <- file.path(pasta_saida, "diagnostico_grades_plu_grace.png")
   png(f_mapa_duplo, width = 3200, height = 1650, res = 300)
   
   # 1 linha, 2 colunas | Margem inferior (5.5) para acomodar as legendas abaixo sem cobrir a bacia
@@ -908,4 +1028,208 @@ gerar_mapa_grades_plu_grace <- function(bacia,
   
   dev.off()
   message("[Plots] Mapa unificado de grades salvo em: ", f_mapa_duplo)
+}
+
+
+# ==============================================================================
+# 9. BOXPLOT CLIMATOLOGIA SAZONAL
+# ==============================================================================
+gerar_boxplot_climatologia_sazonal <- function(dados,
+                                               col_estacao = "Estacao",
+                                               col_ds = "grace",
+                                               col_inc_p = "incerteza_plu",
+                                               col_inc_q = "incerteza_flu",
+                                               col_inc_ds = "incerteza_dS",
+                                               col_inc_e = "incerteza_evapo",
+                                               pasta_saida = NULL,
+                                               nome_arquivo = "climatologia_sazonal_boxplots.png") {
+  
+  # Garante que funcione tanto se vier "Verão" quanto "Verão (DJF)"
+  df_clim <- dados %>%
+    mutate(
+      estacao_limpa = trimws(sub("\\s*\\(.*\\)$", "", as.character(.data[[col_estacao]]))),
+      estacao_fator = factor(
+        estacao_limpa,
+        levels = c("Verão", "Outono", "Inverno", "Primavera"),
+        labels = c("Verão (DJF)", "Outono (MAM)", "Inverno (JJA)", "Primavera (SON)")
+      )
+    )
+  
+  criar_boxplot <- function(var_y, var_inc, cor, rotulo_y, eixo_x_visivel = FALSE) {
+    tem_inc <- !is.null(var_inc) && (var_inc %in% names(df_clim))
+    
+    p <- ggplot(df_clim, aes(x = estacao_fator, y = .data[[var_y]])) +
+      geom_boxplot(fill = cor, alpha = 0.65, outlier.size = 0.6, width = 0.45)
+    
+    # Sobrepõe a incerteza sazonal mediana (±1σ) centrada na mediana, igual ao mensal
+    if (tem_inc) {
+      resumo_est <- df_clim %>%
+        group_by(estacao_fator) %>%
+        summarise(
+          mediana_val = median(.data[[var_y]], na.rm = TRUE),
+          mediana_inc = median(.data[[var_inc]], na.rm = TRUE),
+          .groups     = "drop"
+        )
+      
+      p <- p +
+        geom_errorbar(
+          data        = resumo_est,
+          aes(x = estacao_fator, y = mediana_val, ymin = mediana_val - mediana_inc, ymax = mediana_val + mediana_inc),
+          inherit.aes = FALSE,
+          width       = 0.12,
+          linewidth   = 0.75,
+          color       = "gray15"
+        )
+    }
+    
+    if (var_y %in% c(col_ds, "evapo")) {
+      p <- p + geom_hline(yintercept = 0, linetype = "dashed", color = "gray45", linewidth = 0.4)
+    }
+    
+    p <- p +
+      labs(y = rotulo_y, x = if (eixo_x_visivel) "Estação do Ano" else NULL) +
+      theme_minimal()
+    
+    if (!eixo_x_visivel) {
+      p <- p + theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+    }
+    return(p)
+  }
+  
+  b_plu   <- criar_boxplot("plu_med", col_inc_p,  "#2980b9", "P (mm/estação)")
+  b_flu   <- criar_boxplot("exut",   col_inc_q,  "#27ae60", "Q (mm/estação)")
+  b_grace <- criar_boxplot(col_ds,    col_inc_ds, "#8e44ad", "ΔS (mm/estação)")
+  b_evapo <- criar_boxplot("evapo",   col_inc_e,  "#e67e22", "ET (mm/estação)", eixo_x_visivel = TRUE)
+  
+  climatologia <- (b_plu / b_flu / b_grace / b_evapo) +
+    plot_layout(axes = "collect")
+  
+  if (!is.null(pasta_saida) && !is.null(nome_arquivo)) {
+    ggsave(
+      filename = file.path(pasta_saida, nome_arquivo),
+      plot     = climatologia,
+      width    = 14,
+      height   = 8,
+      dpi      = 300,
+      bg       = "white"
+    )
+  }
+  
+  return(climatologia)
+}
+# ==============================================================================
+# 9. GRÁFICO DIÁRIO ÚNICO: VAZÃO (EIXO ESQUERDO) + CHUVA INVERTIDA (EIXO DIREITO)
+# ==============================================================================
+gerar_grafico_chuva_vazao_diario <- function(dados,
+                                             col_data = "Data",
+                                             col_p = "plu_med",
+                                             col_q = "exut",
+                                             pasta_saida = NULL,
+                                             nome_arquivo = "chuva_vazao_diario.png") {
+  
+  # 1. Constrói faixas verticais alternadas por ano
+  datas_vec <- as.Date(dados[[col_data]])
+  ano_min   <- year(min(datas_vec, na.rm = TRUE))
+  ano_max   <- year(max(datas_vec, na.rm = TRUE))
+  anos_seq  <- seq(ano_min, ano_max)
+  
+  faixas_anos <- data.frame(
+    xmin = make_date(anos_seq, 1, 1),
+    xmax = make_date(anos_seq + 1L, 1, 1),
+    par  = anos_seq %% 2 == 0
+  ) %>%
+    filter(par)
+  
+  limites_x <- c(min(datas_vec, na.rm = TRUE), max(datas_vec, na.rm = TRUE))
+  quebras_x <- seq(make_date(ano_min, 1, 1), make_date(ano_max + 1L, 1, 1), by = "1 year")
+  
+  # 2. Calcula limites e fator de escala para a chuva descer do topo (eixo direito)
+  min_q <- min(0, min(dados[[col_q]], na.rm = TRUE))
+  max_q <- max(dados[[col_q]], na.rm = TRUE)
+  max_p <- max(dados[[col_p]], na.rm = TRUE)
+  
+  # Teto do gráfico ligeiramente acima do pico de vazão para separar visualmente chuva e vazão
+  y_topo   <- max_q * 1.15
+  y_base   <- min_q * 1.05
+  amplitude_y <- y_topo - y_base
+  
+  # Faz a chuva ocupar até ~45% da altura superior do gráfico sem esmagar o hidrograma
+  fator_p <- (amplitude_y * 0.45) / max_p
+  
+  # 3. Gráfico único com dois eixos Y
+  grafico_final <- ggplot(dados, aes(x = .data[[col_data]])) +
+    # Faixas verticais alternadas por ano
+    geom_rect(
+      data        = faixas_anos,
+      aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+      inherit.aes = FALSE,
+      fill        = "gray92",
+      alpha       = 0.55
+    ) +
+    # Chuva pendurada do topo (ymin = y_topo - P * fator, ymax = y_topo)
+    geom_segment(
+      aes(
+        xend = .data[[col_data]],
+        y    = y_topo,
+        yend = y_topo - (.data[[col_p]] * fator_p)
+      ),
+      color     = "#2980b9",
+      linewidth = 0.25,
+      alpha     = 0.75
+    ) +
+    # Vazão diária na base
+    geom_line(
+      aes(y = .data[[col_q]]),
+      color     = "#27ae60",
+      linewidth = 0.45
+    ) +
+    scale_x_date(
+      limits      = limites_x,
+      breaks      = quebras_x,
+      date_labels = "%Y",
+      expand      = expansion(mult = c(0.01, 0.01))
+    ) +
+    scale_y_continuous(
+      name   = "Vazão Específica - Q (mm/dia)",
+      limits = c(y_base, y_topo),
+      expand = c(0, 0),
+      sec.axis = sec_axis(
+        transform = ~ (y_topo - .) / fator_p,
+        name      = "Precipitação - P (mm/dia)"
+      )
+    ) +
+    labs(
+      #title    = "Séries Diárias de Precipitação e Vazão Específica da Bacia",
+      #subtitle = "Hidrograma (eixo esquerdo, verde) e Hietograma invertido (eixo direito, azul)",
+      x        = "Data"
+    ) +
+    theme_minimal() +
+    theme(
+      #plot.title         = element_text(face = "bold", size = 14),
+      axis.text.x        = element_text(angle = 45, hjust = 1),
+      axis.title.y.left  = element_text(color = "#27ae60", face = "bold"),
+      axis.text.y.left   = element_text(color = "#27ae60"),
+      axis.title.y.right = element_text(color = "#2980b9", face = "bold"),
+      axis.text.y.right  = element_text(color = "#2980b9"),
+      panel.grid.minor.x = element_blank(),
+      panel.grid.major.x = element_line(color = "gray85", linewidth = 0.3)
+    )
+  
+  if (min_q < 0) {
+    grafico_final <- grafico_final +
+      geom_hline(yintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.4)
+  }
+  
+  if (!is.null(pasta_saida) && !is.null(nome_arquivo)) {
+    ggsave(
+      filename = file.path(pasta_saida, nome_arquivo),
+      plot     = grafico_final,
+      width    = 12,
+      height   = 6,
+      dpi      = 300,
+      bg       = "white"
+    )
+  }
+  
+  return(grafico_final)
 }

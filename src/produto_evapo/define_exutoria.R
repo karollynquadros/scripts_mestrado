@@ -5,11 +5,24 @@
 #args <- list("Piquiri", "Piquiri")
 #args <- list("Tibagi", "Tibagi")
 #args <- list("Medio_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu")) 
-args <- list("Baixo_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu"))
+#args <- list("Baixo_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu"))
 #args <- list("Iguacu", c("Alto_Iguacu", "Medio_Iguacu", "Baixo_Iguacu"))
 #args<-  list("Itarare", "Itarare")
 #args<-  list("Cinzas"df_codigos_flu_estacao , "Cinzas")
-cod_bacia<-args[[1]]
+
+# Lê os argumentos passados pelo terminal (via Rscript)
+args_cli <- commandArgs(trailingOnly = TRUE)
+
+if (length(args_cli) >= 2) {
+  # Converte "Alto_Iguacu,Medio_Iguacu" em c("Alto_Iguacu", "Medio_Iguacu")
+  sub_bacias <- trimws(unlist(strsplit(args_cli[2], ",")))
+  args <- list(args_cli[1], sub_bacias)
+} else {
+  # Padrão caso você rode direto no RStudio sem terminal
+  args <- list("Medio_Iguacu", c("Alto_Iguacu","Medio_Iguacu", "Baixo_Iguacu")) }
+
+cod_bacia <- args[[1]]
+
 #%% --------------------- subir as bibliotecas 
 
 library(sf)
@@ -219,24 +232,13 @@ val_b1[is.nan(val_b1)] <- NA_real_
 df_bacia1 <- data.frame(Data = df_bacia1$Data, check.names = FALSE)
 df_bacia1[[est_bacia1]] <- val_b1
 }
-# --- Vertente 2 ---
-{
-est_97 <- (df_codigos_flu_estacao %>% slice(97))$Codigo
-est_bacia2 <- est_97
-val_b2 <- df_flu[[est_97]]
-val_b2 <- if_else(val_b2 < 0, NA_real_, val_b2)
-
-df_bacia2 <- data.frame(Data = df_flu$Data, check.names = FALSE)
-df_bacia2[[est_bacia2]] <- val_b2
-}
 
 # 4. Definição das estações de interesse
 estacao_exutoria  <- estacao_escolhida
-estacoes_vertente <- c(est_bacia1, est_bacia2)  
+estacoes_vertente <- est_bacia1  
 
 # 5. Montar as séries auxiliares/vertentes (nomes das colunas iguais aos códigos de df_areas)
-series_aux <- df_bacia1 %>%
-  left_join(df_bacia2, by = "Data")
+series_aux <- df_bacia1
 
 necessario_consistir <- TRUE
 } 
@@ -274,6 +276,19 @@ estacoes_vertente <-est_bacia1
 series_aux <- df_bacia1
 
 necessario_consistir <- TRUE
+serie_alvo %>%
+  filter(!is.na(`25345435_tele_flu`), `25345435_tele_flu` == 0) %>%
+  mutate(dia_semana = weekdays(Data)) %>%
+  count(dia_semana, sort = TRUE)
+# 1. Resumo geral (mínimo, quartis, média, máximo e NAs)
+summary(serie_alvo)
+
+# 2. Os 20 menores valores com o dia da semana
+serie_alvo %>%
+  filter(!is.na(`25345435_tele_flu`)) %>%
+  arrange(`25345435_tele_flu`) %>%
+  head(20) %>%
+  mutate(dia_semana = weekdays(Data))
 }
 
 if (cod_bacia == "Cinza") { 
@@ -409,7 +424,19 @@ if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
   shp_incremental <- suppressWarnings(st_difference(st_union(shp_atual), st_buffer(shp_montante, 0.0001))) %>%
     st_make_valid() %>%
     st_as_sf()
-  
+
+  #shp_incremental <- suppressWarnings(
+  #st_difference(st_union(shp_atual), st_buffer(shp_montante, 0.0001))) %>%
+  #st_make_valid() %>%
+  #st_cast("POLYGON") %>%
+  #st_as_sf()
+
+  # Mantém apenas o polígono principal (descarta lascas soltas na fronteira)
+  #shp_incremental <- shp_incremental %>%
+  #mutate(area_tmp = as.numeric(st_area(.))) %>%
+  #slice_max(area_tmp, n = 1) %>%
+  #select(-area_tmp)
+
   # Sobrescreve o delimitada.shp da exutória com a bacia incremental já corrigida
   st_write(shp_incremental, f_shp_atual, delete_layer = TRUE, quiet = TRUE)
   
@@ -468,6 +495,8 @@ df_flu_bruto <- dados_finais %>%
 save(df_flu_bruto, file = file.path(dir_dados, "df_flu_bruto.bin"))
 
 # 7.2 Subtração da vazão de montante (se composta) + conversão para lâmina (mm/dia)
+# ATENÇÃO: para medio_iguacu e baixo_iguacu, area_exut_km2 JÁ é a área incremental,
+# pois o recorte geométrico foi feito na seção 5B!
 fator_mm_dia <- (86400 / (area_exut_km2 * 1e6)) * 1000
 
 if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
@@ -479,18 +508,35 @@ if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
     stop("Arquivo df_flu_bruto.bin de montante não encontrado em: ", f_bruto_montante)
   }
   
-  message("[Vazão Incremental] Subtraindo vazão bruta de ", bacia_montante_nome, "...")
+  message("[Vazão Incremental] Subtraindo vazão bruta de ", bacia_montante_nome,
+          " e dividindo pela área incremental (", round(area_exut_km2, 2), " km²)...")
   
   env_mon <- new.env()
   load(f_bruto_montante, envir = env_mon)
   df_montante <- env_mon$df_flu_bruto
   
-  # Atualiza dados_finais com as séries incrementais (m³/s e mm/dia) para os plots e CSV
-  dados_finais <- left_join(
+  # Junta série bruta de jusante e montante antes da subtração
+  dados_juntos <- left_join(
     dados_finais,
     df_montante %>% select(Data, vazao_mon = vazao_m3s),
     by = "Data"
-  ) %>%
+  )
+  
+  # Calcula a incerteza mensal propagada da subtração: 0.10 * sqrt(Q_jus^2 + Q_mon^2)
+  df_incerteza_flu_mensal <- dados_juntos %>%
+    filter(!is.na(completo), !is.na(vazao_mon)) %>%
+    mutate(Data_Mes = floor_date(as.Date(Data), "month")) %>%
+    group_by(Data_Mes) %>%
+    summarise(
+      Q_jus_mm      = sum(completo * fator_mm_dia),
+      Q_mon_mm      = sum(vazao_mon * fator_mm_dia),
+      incerteza_flu = 0.10 * sqrt(Q_jus_mm^2 + Q_mon_mm^2),
+      .groups       = "drop"
+    ) %>%
+    select(Data_Mes, incerteza_flu)
+  
+  # Atualiza dados_finais com as séries incrementais (m³/s e mm/dia)
+  dados_finais <- dados_juntos %>%
     mutate(
       original      = original - vazao_mon,
       preenchido    = preenchido - vazao_mon,
@@ -509,12 +555,26 @@ if (bacia_norm %in% c("medio_iguacu", "baixo_iguacu")) {
       preenchido_mm = preenchido * fator_mm_dia,
       completo_mm   = completo * fator_mm_dia
     )
+
+  # Incerteza mensal direta: 0.10 * Q_mensal
+  df_incerteza_flu_mensal <- dados_finais %>%
+    filter(!is.na(completo_mm)) %>%
+    mutate(Data_Mes = floor_date(as.Date(Data), "month")) %>%
+    group_by(Data_Mes) %>%
+    summarise(
+      incerteza_flu = 0.10 * sum(completo_mm),
+      .groups       = "drop"
+    )
 }
 
 df_flu_bacia <- dados_finais %>%
-  select(Data, exult = completo_mm)
+  select(Data, exut = completo_mm)
 
+# Salva a série diária de vazão e a série mensal de incerteza da vazão
 save(df_flu_bacia, file = file.path(dir_dados, "df_flu_bacia.bin"))
+save(df_incerteza_flu_mensal, file = file.path(dir_dados, "df_incerteza_flu_mensal.bin"))
+
+
 ## preenchido é com vazão especifica e completo é com a regressao linear simples POR CIMA de tudo
 #%% --------------------- Executa a geração dos 2 mapas, o gráfico temporal e a exportação CSV
 
@@ -532,21 +592,4 @@ dados_mm <- gerar_produtos_hidro_e_plots(
   bacias_shape           = bacias,
   ufs_shape              = UFs
 )
-#%%
-df_flu_bacia <- dados_finais %>% select(Data, exult = completo_mm)
 
-# Define o caminho da subpasta e cria recursivamente se não existir
-dir_dados <- file.path(pasta_saida, "df_data")
-if (!dir.exists(dir_dados)) dir.create(dir_dados, recursive = TRUE)
-
-#%% plot
-ggplot(df_flu_bacia, aes(x = Data, y = exult)) +
-  geom_line(color = "steelblue", linewidth = 0.6) +
-  labs(
-    title = "Série Temporal de Exutório da Bacia",
-    x = "Data",
-    y = "Exutório (exult)"
-  ) +
-  theme_minimal()
-#%% Salva o arquivo no destino
-save(df_flu_bacia, file = file.path(dir_dados, "df_flu_bacia.bin"))
